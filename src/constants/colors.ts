@@ -117,22 +117,15 @@ export const HIGHLIGHT_COLORS: HighlightColor[] = HIGHLIGHT_PALETTE;
  * New accent swatch hexes, in picker order. Screens and the theme context
  * import this array directly (chips, color bars, pickers).
  */
-export const PASTEL_HIGHLIGHT_COLORS = [
-  '#F59E0B',
-  '#10B981',
-  '#38BDF8',
-  '#F43F5E',
-  '#A855F7',
-] as const;
+export const PASTEL_HIGHLIGHT_COLORS = ['#F59E0B', '#10B981', '#38BDF8', '#F43F5E', '#A855F7'] as const;
 
-const HIGHLIGHT_COLOR_MAP: Record<HighlightColorKey, HighlightColor> =
-  HIGHLIGHT_COLORS.reduce(
-    (map, color) => {
-      map[color.key] = color;
-      return map;
-    },
-    {} as Record<HighlightColorKey, HighlightColor>,
-  );
+const HIGHLIGHT_COLOR_MAP: Record<HighlightColorKey, HighlightColor> = HIGHLIGHT_COLORS.reduce(
+  (map, color) => {
+    map[color.key] = color;
+    return map;
+  },
+  {} as Record<HighlightColorKey, HighlightColor>,
+);
 
 /**
  * Resolve a persisted `color_key` back into a color definition.
@@ -162,11 +155,13 @@ const LEGACY_HEX_TO_ID: Record<string, HighlightColorId> = {
   '#DDD6FE': 'violet',
 };
 
-const PALETTE_BY_ID: Record<HighlightColorId, HighlightColor> = HIGHLIGHT_PALETTE
-  .reduce((map, color) => {
+const PALETTE_BY_ID: Record<HighlightColorId, HighlightColor> = HIGHLIGHT_PALETTE.reduce(
+  (map, color) => {
     map[color.id] = color;
     return map;
-  }, {} as Record<HighlightColorId, HighlightColor>);
+  },
+  {} as Record<HighlightColorId, HighlightColor>,
+);
 
 const DEFAULT_HIGHLIGHT_ID: HighlightColorId = 'amber';
 
@@ -185,7 +180,10 @@ function paletteForId(id: HighlightColorId): HighlightColor {
  * The returned `backgroundColor` / `borderColor` / `textColor` guarantees
  * highlighted scripture stays readable in both themes.
  */
-export function getHighlightStyle(colorHexOrId: string | null | undefined, isDark: boolean): HighlightStyle {
+export function getHighlightStyle(
+  colorHexOrId: string | null | undefined,
+  isDark: boolean,
+): HighlightStyle {
   const reference = (colorHexOrId ?? '').trim();
   let id: HighlightColorId | undefined;
 
@@ -203,8 +201,9 @@ export function getHighlightStyle(colorHexOrId: string | null | undefined, isDar
 
   if (reference) {
     const key = reference.toLowerCase();
-    const byRawId = HIGHLIGHT_PALETTE
-      .find((color) => color.id === key || color.hex.toLowerCase() === key);
+    const byRawId = HIGHLIGHT_PALETTE.find(
+      (color) => color.id === key || color.hex.toLowerCase() === key,
+    );
     if (byRawId) {
       id = byRawId.id;
     } else {
@@ -218,7 +217,11 @@ export function getHighlightStyle(colorHexOrId: string | null | undefined, isDar
   const palette = paletteForId(id ?? DEFAULT_HIGHLIGHT_ID);
   return {
     backgroundColor: isDark ? palette.darkBg : palette.lightBg,
-    borderColor: palette.border,
+    borderColor: isDark
+      ? { amber: '#FFDC44', emerald: '#4BF5AB', sky: '#36D7FF', rose: '#FF548E', violet: '#C490FF' }[
+          palette.id
+        ]
+      : palette.border,
     textColor: isDark ? palette.darkText : palette.lightText,
   };
 }
@@ -265,48 +268,67 @@ export interface AppTheme {
 
 export const lightTheme: AppTheme = {
   isDark: false,
-  primary: '#3B5BDB',
+  primary: '#114FD1',
   primaryForeground: '#FFFFFF',
-  accent: '#2563EB',
-  background: '#F7F8FA',
+  accent: '#114FD1',
+  background: '#F6F7FC',
   surface: '#FFFFFF',
   card: '#FFFFFF',
-  surfaceMuted: '#EEF0F4',
-  border: '#E3E6EB',
-  text: '#1B1F27',
-  subtext: '#6B7280',
-  textMuted: '#6B7280',
-  readingBackground: '#FBFAF7',
+  surfaceMuted: '#E9EDF6',
+  border: '#D1D1D6',
+  text: '#121932',
+  subtext: '#545C71',
+  textMuted: '#545C71',
+  readingBackground: '#FFFEFA',
   tabBarBackground: '#FFFFFF',
-  tabBarActive: '#3B5BDB',
-  tabBarInactive: '#9AA1AC',
+  tabBarActive: '#114FD1',
+  tabBarInactive: '#5E5E68',
   statusBarStyle: 'dark',
-  streakActive: '#3B5BDB',
-  streakInactive: '#E3E6EB',
+  streakActive: '#114FD1',
+  streakInactive: '#D1D1D6',
 };
 
 export const darkTheme: AppTheme = {
   isDark: true,
-  primary: '#7C9AFF',
-  primaryForeground: '#101319',
-  accent: '#8FB0FF',
-  background: '#10131A',
-  surface: '#1A1F29',
-  card: '#1A1F29',
-  surfaceMuted: '#232936',
-  border: '#2C3340',
-  text: '#EDF0F5',
-  subtext: '#98A1AF',
-  textMuted: '#98A1AF',
-  readingBackground: '#13161D',
-  tabBarBackground: '#1A1F29',
-  tabBarActive: '#7C9AFF',
-  tabBarInactive: '#8B95A5',
+  primary: '#42BCFF',
+  primaryForeground: '#001225',
+  accent: '#65E7FF',
+  background: '#000000',
+  surface: '#000000',
+  card: '#17181F',
+  surfaceMuted: '#17181F',
+  border: '#2C2E38',
+  text: '#FBFBFF',
+  subtext: '#ADB1C1',
+  textMuted: '#ADB1C1',
+  readingBackground: '#000000',
+  tabBarBackground: '#101116',
+  tabBarActive: '#42BCFF',
+  tabBarInactive: '#ADB1C1',
   statusBarStyle: 'light',
-  streakActive: '#7C9AFF',
-  streakInactive: '#2C3340',
+  streakActive: '#42BCFF',
+  streakInactive: '#2C2E38',
 };
 
 export function getTheme(dark: boolean): AppTheme {
   return dark ? darkTheme : lightTheme;
 }
+
+export const tones = (dark: boolean) =>
+  dark
+    ? {
+        pink: '#FF477E',
+        lime: '#BEFF39',
+        cyan: '#28ECFF',
+        gold: '#FFDC44',
+        red: '#FF685C',
+        violet: '#CD93FF',
+      }
+    : {
+        pink: '#C61151',
+        lime: '#347200',
+        cyan: '#007586',
+        gold: '#906000',
+        red: '#C53125',
+        violet: '#7340C8',
+      };

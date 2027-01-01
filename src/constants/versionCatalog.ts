@@ -2,7 +2,7 @@
  * Catalog of downloadable full-Bible JSON versions + a live search helper
  * against the free `bible.helloao.org` translation mirror.
  *
- * Versions come from two sources:
+ * Version sources:
  * - `helloao`: full payload at HELLOAO_API_BASE/<id>/complete.simple.json
  *   (verified against https://bible.helloao.org/api/available_translations.json)
  * - `json`: any direct full-Bible JSON file with a stable public URL
@@ -22,17 +22,15 @@ export const AVAILABLE_TRANSLATIONS_URL = `${HELLOAO_API_BASE}/available_transla
  * - `getbible` — `{translation, books: [{nr, name, chapters: [{chapter, verses: [{verse, text}]}]}]}`
  * - `godlytalias` — `{Book: [{BookName, Chapter: [[{Verse: "..."}]]}]}` (Indian languages)
  */
-export const THIAGOBODRUK_JSON_BASE =
-  'https://raw.githubusercontent.com/thiagobodruk/bible/master/json';
+export const THIAGOBODRUK_JSON_BASE = 'https://raw.githubusercontent.com/thiagobodruk/bible/master/json';
 export const GETBIBLE_API_BASE = 'https://api.getbible.net/v2';
-export const GODLYTALIAS_BASE =
-  'https://raw.githubusercontent.com/godlytalias/Bible-Database/master';
+export const GODLYTALIAS_BASE = 'https://raw.githubusercontent.com/godlytalias/Bible-Database/master';
 
 /** Whole-Bible Tamil JSON mirror used to materialize the first-launch copy. */
 export const TAMIL_BSI_DOWNLOAD_URL =
   'https://raw.githubusercontent.com/godlytalias/Bible-Database/master/Tamil/bible.json';
 
-/** The bundled Tamil BSI sample Bible (Genesis 1, John 1 & 3 ships in the app). */
+/** The complete Tamil BSI is bundled. */
 export const BUNDLED_VERSION_ID = 'tamil_bsi';
 
 /**
@@ -59,6 +57,7 @@ export interface DownloadableVersion {
   /** Direct JSON URL for `json` source versions. */
   downloadUrl?: string;
   licenseName?: string;
+  licenseUrl?: string;
   /** Only present for online search results, when the version id exists in the helloao mirror. */
   helloaoTranslationId?: string;
 }
@@ -72,6 +71,8 @@ export interface HelloaoTranslationInfo {
   language: string;
   languageName?: string;
   languageEnglishName?: string;
+  licenseUrl?: string;
+  license?: { publicDomain?: boolean };
 }
 
 function helloaoVersion(info: HelloaoTranslationInfo): DownloadableVersion {
@@ -80,7 +81,9 @@ function helloaoVersion(info: HelloaoTranslationInfo): DownloadableVersion {
     name: info.name || info.englishName || info.shortName,
     shortName: info.shortName || info.id,
     englishName: info.englishName || info.name || info.shortName,
-    languageName: info.languageName || info.languageEnglishName || info.language,
+    licenseUrl: info.licenseUrl,
+    licenseName: info.license?.publicDomain ? 'Public domain' : 'Source and license',
+    languageName: info.languageEnglishName || info.languageName || info.language,
     languageCode: info.language,
     source: 'helloao',
     helloaoTranslationId: info.id,
@@ -280,6 +283,147 @@ export const DEFAULT_VERSIONS: DownloadableVersion[] = [
     source: 'helloao',
     helloaoTranslationId: 'grc_gtr',
   },
+  ...[
+    ['judson', 'mya', 'Burmese', 'Judson 1835', 'Judson (1835)'],
+    ['cut', 'zho', 'Chinese', 'Union Traditional 繁體和合本', 'Union Traditional'],
+    ['cus', 'zho', 'Chinese', 'Union Simplified 简体和合本', 'Union Simplified'],
+    ['chiunl', 'zho', 'Chinese', 'Literary Union 文理和合本', '聖經 (文理和合)'],
+    [
+      'mal1910',
+      'mal',
+      'Malayalam',
+      'സത്യവേദപുസ്തകം 1910',
+      'Sathyavedapusthakam (Malayalam Bible) published in 1910',
+    ],
+    ['vietnamese', 'vie', 'Vietnamese', 'Kinh Thánh 1934', 'Vietnamese (1934)'],
+    ['tagalog', 'tgl', 'Tagalog', 'Ang Dating Biblia 1905', 'Ang Dating Biblia (1905)'],
+    ['martin', 'fra', 'French', 'Bible Martin 1744', 'Martin (1744)'],
+    ['riveduta', 'ita', 'Italian', 'Riveduta 1927', 'Riveduta Bible (1927)'],
+    ['korean', 'kor', 'Korean', '개역한글', 'Korean'],
+    ['elberfelder1905', 'deu', 'German', 'Elberfelder 1905', 'Elberfelder (1905)'],
+    ['wb', 'eng', 'English', 'Webster’s Bible', "Webster's Bible"],
+    [
+      'japbungo',
+      'jpn',
+      'Japanese',
+      '文語訳聖書 Bungo',
+      '明治元訳「舊約聖書」(1953年版) 大正改訳「新約聖書',
+    ],
+    ['polgdanska', 'pol', 'Polish', 'Biblia Gdańska', 'Polish Biblia Gdanska (1881)'],
+  ].map(([code, languageCode, languageName, name, englishName]) => ({
+    id: `gb_${code}`,
+    name,
+    englishName,
+    shortName: name.length > 20 ? code.toUpperCase() : name,
+    languageCode,
+    languageName,
+    source: 'json' as const,
+    downloadUrl: `${GETBIBLE_API_BASE}/${code}.json`,
+    licenseName: 'GetBible · Public domain',
+    licenseUrl: 'https://api.getbible.net/v2/translations.json',
+  })),
+  ...[
+    {
+      id: 'asm_irv',
+      language: 'asm',
+      languageEnglishName: 'Assamese',
+      shortName: 'Assamese IRV',
+      name: 'ইণ্ডিয়ান ৰিভাইচ ভাৰচন (IRV) আচামিচ - 2019',
+      englishName: 'Assamese Indian Revised Version Bible',
+      licenseUrl: 'https://ebible.org/Scriptures/details.php?id=asmfb',
+      license: { publicDomain: false },
+    },
+    {
+      id: 'ben_irv',
+      language: 'ben',
+      languageEnglishName: 'Bengali',
+      shortName: 'Bangla IRV',
+      name: 'ইন্ডিয়ান রিভাইজড ভার্সন (IRV) - বেঙ্গলী',
+      englishName: 'Bengali Indian Revised Version Bible: ইনডিযান রিভাইজড ভারসন (IRV) - বেঙগলী',
+      licenseUrl: 'https://ebible.org/Scriptures/details.php?id=benirv',
+      license: { publicDomain: false },
+    },
+    {
+      id: 'guj_irv',
+      language: 'guj',
+      languageEnglishName: 'Gujarati',
+      shortName: 'Gujarati IRV',
+      name: 'ઇન્ડિયન રીવાઇઝ્ડ વર્ઝન ગુજરાતી - 2019',
+      englishName: 'Gujarati Indian Revised Version Bible',
+      licenseUrl: 'https://ebible.org/Scriptures/details.php?id=guj2017',
+      license: { publicDomain: false },
+    },
+    {
+      id: 'mar_irv',
+      language: 'mar',
+      languageEnglishName: 'Marathi',
+      shortName: 'Marathi IRV',
+      name: 'इंडियन रीवाइज्ड वर्जन (IRV) - मराठी',
+      englishName: 'Marathi Indian Revised Version Bible',
+      licenseUrl: 'https://ebible.org/Scriptures/details.php?id=mar',
+      license: { publicDomain: false },
+    },
+    {
+      id: 'ory_irv',
+      language: 'ory',
+      languageEnglishName: 'Odia',
+      shortName: 'Odia IRV',
+      name: 'ଇଣ୍ଡିୟାନ ରିୱାଇସ୍ଡ୍ ୱରସନ୍ ଓଡିଆ',
+      englishName: 'Oriya Indian Revised Version Bible',
+      licenseUrl: 'https://ebible.org/Scriptures/details.php?id=ory',
+      license: { publicDomain: false },
+    },
+    {
+      id: 'pan_irv',
+      language: 'pan',
+      languageEnglishName: 'Punjabi',
+      shortName: 'Punjabi IRV',
+      name: 'ਇੰਡਿਅਨ ਰਿਵਾਇਜ਼ਡ ਵਰਜ਼ਨ (IRV) - ਪੰਜਾਬੀ',
+      englishName: 'Punjabi Indian Revised Version Bible',
+      licenseUrl: 'https://ebible.org/Scriptures/details.php?id=pan',
+      license: { publicDomain: false },
+    },
+    {
+      id: 'urd_irv',
+      language: 'urd',
+      languageEnglishName: 'Urdu',
+      shortName: 'Urdu IRV',
+      name: 'इंडियन रिवाइज्ड वर्जन (IRV) उर्दू - 2019',
+      englishName: 'Urdu IRV Bible',
+      licenseUrl: 'https://ebible.org/Scriptures/details.php?id=urd',
+      license: { publicDomain: false },
+    },
+    {
+      id: 'san_tam',
+      language: 'san',
+      languageEnglishName: 'Sanskrit',
+      shortName: 'TAM',
+      name: 'Sanskrit in Tamil script · New Testament only',
+      englishName: 'Sanskrit NT in Tamil Script',
+      licenseUrl: 'https://ebible.org/Scriptures/details.php?id=santam',
+      license: { publicDomain: false },
+    },
+    {
+      id: 'eng_ylt',
+      language: 'eng',
+      languageEnglishName: 'English',
+      shortName: 'YLT',
+      name: "Young's Literal Translation",
+      englishName: "Young's Literal Translation",
+      licenseUrl: 'https://ebible.org/Scriptures/details.php?id=engylt',
+      license: { publicDomain: true },
+    },
+    {
+      id: 'eng_dby',
+      language: 'eng',
+      languageEnglishName: 'English',
+      shortName: 'DBY',
+      name: 'Darby Translation',
+      englishName: 'Darby Translation',
+      licenseUrl: 'https://ebible.org/Scriptures/details.php?id=engDBY',
+      license: { publicDomain: true },
+    },
+  ].map(helloaoVersion),
 ];
 
 /** Popular shortlist rendered before the (possibly huge) online catalog. */
@@ -347,11 +491,7 @@ export function levenshteinDistance(a: string, b: string): number {
     const current: number[] = [i];
     for (let j = 1; j <= b.length; j += 1) {
       const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      current[j] = Math.min(
-        previous[j] + 1,
-        current[j - 1] + 1,
-        previous[j - 1] + cost,
-      );
+      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost);
     }
     previous = current;
   }
@@ -431,8 +571,8 @@ export function fuzzyMatchScore(query: string, target: string): number {
   }
 
   // Vowel-stripped edit similarity for heavier typos ("malyalam"→"malayalam").
-  const strippedSimilarity = 0.5 * levenshteinSimilarity(qStripped, tStripped)
-    + 0.5 * bigramDice(qStripped, tStripped);
+  const strippedSimilarity =
+    0.5 * levenshteinSimilarity(qStripped, tStripped) + 0.5 * bigramDice(qStripped, tStripped);
   if (strippedSimilarity >= 0.72) {
     score = Math.max(score, 80 + strippedSimilarity * 260);
   }
@@ -464,6 +604,18 @@ export const LANGUAGE_NATIVE_NAMES: Record<string, string> = {
   Urdu: 'اردو',
   Spanish: 'Español',
   Hebrew: 'עברית',
+  Assamese: 'অসমীয়া',
+  Sanskrit: 'संस्कृतम्',
+  Burmese: 'မြန်မာ',
+  Chinese: '中文',
+  Vietnamese: 'Tiếng Việt',
+  Tagalog: 'Tagalog',
+  French: 'Français',
+  Italian: 'Italiano',
+  Korean: '한국어',
+  German: 'Deutsch',
+  Japanese: '日本語',
+  Polish: 'Polski',
 };
 
 /**
@@ -553,7 +705,6 @@ export function groupVersionsByLanguage(versions: DownloadableVersion[]): Versio
   return groups;
 }
 
-
 let helloaoCache: { at: number; versions: DownloadableVersion[] } | null = null;
 let helloaoInFlight: Promise<DownloadableVersion[]> | null = null;
 
@@ -565,9 +716,10 @@ let onlineCatalogMemory: DownloadableVersion[] | null = null;
 
 /** Extract the DownloadableVersion list out of an available_translations payload. */
 function parseHelloaoTranslations(payload: unknown): DownloadableVersion[] {
-  const list = payload && typeof payload === 'object' && 'translations' in payload
-    ? (payload as { translations?: unknown }).translations
-    : payload;
+  const list =
+    payload && typeof payload === 'object' && 'translations' in payload
+      ? (payload as { translations?: unknown }).translations
+      : payload;
   if (!Array.isArray(list)) {
     throw new Error('helloao available_translations.json had an unexpected shape');
   }
@@ -586,10 +738,9 @@ async function catalogCachePath(): Promise<string> {
 /** Remove the legacy in-`bibles/` cache file that older builds wrote. */
 export async function cleanupLegacyCatalogCache(): Promise<void> {
   try {
-    await FileSystem.deleteAsync(
-      `${FileSystem.documentDirectory ?? ''}bibles/_catalog_cache.json`,
-      { idempotent: true },
-    );
+    await FileSystem.deleteAsync(`${FileSystem.documentDirectory ?? ''}bibles/_catalog_cache.json`, {
+      idempotent: true,
+    });
   } catch {
     // Never block search on a cache-file cleanup.
   }
@@ -636,11 +787,9 @@ export async function refreshOnlineCatalog(): Promise<DownloadableVersion[]> {
       const payload = (await response.json()) as unknown;
       const versions = parseHelloaoTranslations(payload);
       try {
-        await FileSystem.writeAsStringAsync(
-          await catalogCachePath(),
-          JSON.stringify(versions),
-          { encoding: FileSystem.EncodingType.UTF8 },
-        );
+        await FileSystem.writeAsStringAsync(await catalogCachePath(), JSON.stringify(versions), {
+          encoding: FileSystem.EncodingType.UTF8,
+        });
       } catch {
         // Cache write failures must never break searching.
       }
@@ -777,42 +926,21 @@ export const FALLBACK_JSON_SOURCES: Readonly<Record<string, readonly string[]>> 
   eng_bbe: [`${GETBIBLE_API_BASE}/basicenglish.json`, `${THIAGOBODRUK_JSON_BASE}/en_bbe.json`],
   eng_bsb: [`${THIAGOBODRUK_JSON_BASE}/en_bsb.json`],
   // Spanish RVR
-  spa_rvr1960: [`${GETBIBLE_API_BASE}/valera.json`],
+
   spa_rvr: [`${GETBIBLE_API_BASE}/valera.json`, `${THIAGOBODRUK_JSON_BASE}/es_rvr1960.json`],
-  // Hebrew WLC / Greek Textus Receptus
-  heb_wlc: [
-    `${THIAGOBODRUK_JSON_BASE}/he_wlc.json`,
-    `${GETBIBLE_API_BASE}/codex.json`,
-    `${GETBIBLE_API_BASE}/aleppo.json`,
-    `${GETBIBLE_API_BASE}/modernhebrew.json`,
-  ],
-  heb_mas: [`${THIAGOBODRUK_JSON_BASE}/he_wlc.json`, `${GETBIBLE_API_BASE}/codex.json`],
-  // Additional verified Hebrew codices (GetBible v2, both RTL Hebrew)
-  heb_aleppo: [`${GETBIBLE_API_BASE}/aleppo.json`, `${GETBIBLE_API_BASE}/codex.json`],
-  heb_modern: [`${GETBIBLE_API_BASE}/modernhebrew.json`, `${GETBIBLE_API_BASE}/codex.json`],
+  // Use mirrors of the requested edition only. Other Hebrew texts are separate editions.
+  heb_wlc: [`${THIAGOBODRUK_JSON_BASE}/he_wlc.json`],
+  heb_aleppo: [`${GETBIBLE_API_BASE}/aleppo.json`],
+  heb_modern: [`${GETBIBLE_API_BASE}/modernhebrew.json`],
   grc_gtr: [`${THIAGOBODRUK_JSON_BASE}/grc_grctr.json`],
-  // Indian IRV languages reinstallable from the godlytalias mirror
-  tam_irv: [`${GODLYTALIAS_BASE}/Tamil/bible.json`],
-  HINIRV: [`${GODLYTALIAS_BASE}/Hindi/bible.json`],
-  hin_irv: [`${GODLYTALIAS_BASE}/Hindi/bible.json`],
-  mal_irv: [`${GODLYTALIAS_BASE}/Malayalam/bible.json`],
-  tel_irv: [`${GODLYTALIAS_BASE}/Telugu/bible.json`],
-  kan_irv: [`${GODLYTALIAS_BASE}/Kannada/bible.json`],
-  ben_irv: [`${GODLYTALIAS_BASE}/Bengali/bible.json`],
-  guj_irv: [`${GODLYTALIAS_BASE}/Gujarati/bible.json`],
-  mar_irv: [`${GODLYTALIAS_BASE}/Marathi/bible.json`],
-  ory_irv: [`${GODLYTALIAS_BASE}/Oriya/bible.json`],
-  pan_irv: [`${GODLYTALIAS_BASE}/Punjabi/bible.json`],
+  // Generic language-only mirrors cannot establish which IRV edition they serve.
 };
 
 /**
  * Fallback whole-Bible JSON URLs for a version id, helloao translation id and
  * legacy id spellings, ordered most-canonical first.
  */
-export function fallbackJsonEndpoints(
-  versionId: string,
-  helloaoTranslationId?: string,
-): string[] {
+export function fallbackJsonEndpoints(versionId: string, helloaoTranslationId?: string): string[] {
   const ids = [versionId, helloaoTranslationId ?? ''];
   const seen = new Set<string>();
   const urls: string[] = [];
@@ -870,12 +998,14 @@ export async function loadFailedVersionIds(): Promise<Set<string>> {
         failedVersionIdsMem = new Set<string>();
         return failedVersionIdsMem;
       }
-    })().catch(() => {
-      failedVersionIdsMem = new Set<string>();
-      return failedVersionIdsMem;
-    }).finally(() => {
-      failedVersionIdsLoad = null;
-    });
+    })()
+      .catch(() => {
+        failedVersionIdsMem = new Set<string>();
+        return failedVersionIdsMem;
+      })
+      .finally(() => {
+        failedVersionIdsLoad = null;
+      });
   }
   const resolved = await failedVersionIdsLoad;
   return resolved ?? failedVersionIdsMem ?? new Set<string>();
@@ -921,8 +1051,7 @@ export async function filterKnownFailedVersions(
   const failed = await loadFailedVersionIds();
   return versions.filter(
     (version) =>
-      version.source === 'bundled' ||
-      (hasUsableDownloadEndpoint(version) && !failed.has(version.id)),
+      version.source === 'bundled' || (hasUsableDownloadEndpoint(version) && !failed.has(version.id)),
   );
 }
 
@@ -974,11 +1103,12 @@ export async function verifyVersionLoadable(version: DownloadableVersion): Promi
           numberOfBooks?: unknown;
           books?: unknown[];
         };
-        const count = typeof payload.numberOfBooks === 'number'
-          ? payload.numberOfBooks
-          : Array.isArray(payload.books)
-            ? payload.books.length
-            : 0;
+        const count =
+          typeof payload.numberOfBooks === 'number'
+            ? payload.numberOfBooks
+            : Array.isArray(payload.books)
+              ? payload.books.length
+              : 0;
         ok = count > 0;
       } else if (response.status === 404 || response.status === 410) {
         definitive = true;
@@ -1026,5 +1156,5 @@ export async function dropFailingVersions(
   }
   await Promise.all(workers);
 
-  return versions.filter((_, index) => index < maxProbes ? verdicts[index] : true);
+  return versions.filter((_, index) => (index < maxProbes ? verdicts[index] : true));
 }

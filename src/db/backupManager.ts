@@ -15,8 +15,13 @@ import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { SQLiteBindParams } from 'expo-sqlite';
-import { db, notifyProgressUpdated } from '@/db/database';
-import { SELAH_DIRS, selahBackupDirForDate, androidPublicBackupDirForDate, initStorageDirectories } from '@/db/storagePaths';
+import { db, rebuildReadChapterIndex, notifyProgressUpdated } from '@/db/database';
+import {
+  SELAH_DIRS,
+  selahBackupDirForDate,
+  androidPublicBackupDirForDate,
+  initStorageDirectories,
+} from '@/db/storagePaths';
 
 // ---------------------------------------------------------------------------
 // Backup shape
@@ -112,30 +117,84 @@ type TableName = (typeof TABLE_NAMES)[number];
 /** Columns per table in insert order; AUTOINCREMENT tables carry `id`. */
 const TABLE_COLUMNS: Record<TableName, readonly string[]> = {
   highlights: [
-    'id', 'version_id', 'version_key', 'book_id', 'book_name', 'chapter', 'verse',
-    'verse_text', 'color_hex', 'created_date',
+    'id',
+    'version_id',
+    'version_key',
+    'book_id',
+    'book_name',
+    'chapter',
+    'verse',
+    'verse_text',
+    'color_hex',
+    'created_date',
   ],
   messages: ['id', 'title', 'preacher', 'message_date', 'created_at'],
   message_blocks: [
-    'id', 'message_id', 'serial_no', 'block_type', 'content', 'verse_ref',
-    'verse_note', 'highlight_color',
+    'id',
+    'message_id',
+    'serial_no',
+    'block_type',
+    'content',
+    'verse_ref',
+    'verse_note',
+    'highlight_color',
   ],
   daily_devotions: [
-    'entry_date', 'worship_prayer', 'god_spoke_word', 'god_spoke_color',
-    'understanding_today', 'updated_at',
+    'entry_date',
+    'worship_prayer',
+    'god_spoke_word',
+    'god_spoke_color',
+    'understanding_today',
+    'updated_at',
   ],
   prayer_points: [
-    'id', 'entry_date', 'request_text', 'is_answered', 'answered_date', 'answered_at',
-    'verse_ref', 'verse_text', 'verse_note', 'verse_version_id', 'color',
+    'id',
+    'entry_date',
+    'request_text',
+    'is_answered',
+    'answered_date',
+    'answered_at',
+    'verse_ref',
+    'verse_text',
+    'verse_note',
+    'verse_version_id',
+    'color',
   ],
-  reading_progress: ['book_id', 'chapter', 'read_date'],
+  reading_progress: ['book_id', 'chapter', 'read_date', 'is_read', 'read_at'],
   verse_read_progress: ['book_id', 'chapter', 'verse', 'read_at'],
-  daily_entries: ['id', 'entry_date', 'section', 'serial_no', 'content', 'highlight_color', 'created_at'],
-  daily_verses: [
-    'id', 'entry_date', 'section', 'verse_ref', 'verse_text', 'note',
-    'version_id', 'version_short_name', 'created_at',
+  daily_entries: [
+    'id',
+    'entry_date',
+    'section',
+    'serial_no',
+    'content',
+    'highlight_color',
+    'verse_ref',
+    'verse_text',
+    'verse_note',
+    'verse_version_id',
+    'created_at',
   ],
-  reading_progress_v2: ['version_id', 'book_id', 'chapter', 'read_date'],
+  daily_verses: [
+    'id',
+    'entry_date',
+    'section',
+    'verse_ref',
+    'verse_text',
+    'note',
+    'version_id',
+    'version_short_name',
+    'created_at',
+  ],
+  reading_progress_v2: [
+    'version_id',
+    'book_id',
+    'chapter',
+    'read_date',
+    'read_verses',
+    'total_verses',
+    'is_read',
+  ],
 };
 
 /** Tables whose ids must be re-synced with sqlite_sequence after restore. */
@@ -242,17 +301,18 @@ async function findOrCreateSafDirectory(parentUri: string, dirName: string): Pro
 export async function exportBackup(): Promise<ExportBackupResult> {
   await initStorageDirectories();
   const backup = buildBackupFile();
-  const backupJsonString = JSON.stringify(backup, null, 2);
+  const backupJsonString = JSON.stringify(backup);
   const { dateFolder, fileName, displayPath, humanReadablePath } = getBackupTimestampParts();
 
   // 1. Always save a local copy first at SelahBible/backups/<dateFolder>/<fileName>
   const localDir = selahBackupDirForDate(dateFolder);
   await FileSystem.makeDirectoryAsync(localDir, { intermediates: true });
-  const localPath = `${localDir}/${fileName}`;
+  const localPath = `${localDir}${fileName}`;
   await FileSystem.writeAsStringAsync(localPath, backupJsonString, {
     encoding: FileSystem.EncodingType.UTF8,
   });
 
+  let destination = `SelahBible/Backups/${dateFolder}/${fileName}`;
   // 2. Next, save into the app's public media folder on Android
   if (Platform.OS === 'android') {
     let publicSaved = false;
@@ -264,6 +324,7 @@ export async function exportBackup(): Promise<ExportBackupResult> {
       await FileSystem.writeAsStringAsync(`${publicDir}/${fileName}`, backupJsonString, {
         encoding: FileSystem.EncodingType.UTF8,
       });
+      destination = displayPath;
       publicSaved = true;
     } catch {
       // Direct write restricted by Android Scoped Storage -> fallback to Step B
@@ -303,7 +364,7 @@ export async function exportBackup(): Promise<ExportBackupResult> {
           await FileSystem.StorageAccessFramework.writeAsStringAsync(safFileUri, backupJsonString, {
             encoding: FileSystem.EncodingType.UTF8,
           });
-          publicSaved = true;
+          destination = `Selected folder / Backups / ${dateFolder} / ${fileName}`;
         }
       } catch {
         // Scoped storage error handled; local copy is already securely written
@@ -324,9 +385,9 @@ export async function exportBackup(): Promise<ExportBackupResult> {
   return {
     success: true,
     fileName,
-    displayPath,
+    displayPath: destination,
     dateFolder,
-    humanReadablePath,
+    humanReadablePath: destination === displayPath ? humanReadablePath : destination,
     localPath,
   };
 }
@@ -425,6 +486,8 @@ function tableRows(backup: BackupFile, name: TableName): Record<string, unknown>
 
 function tableValue(name: TableName, row: Record<string, unknown>, column: string): unknown {
   const value = row[column];
+  if (column === 'is_read' && value === undefined)
+    return name === 'reading_progress_v2' && row.read_verses != null ? 0 : 1;
   return value === undefined ? null : value;
 }
 
@@ -474,22 +537,19 @@ export function restoreBackup(backup: BackupFile): RestoreResult {
       for (const row of rows) {
         const values = columns.map((column) => tableValue(name, row, column)) as SQLiteBindParams;
         const placeholders = columns.map(() => '?').join(', ');
-        db.runSync(
-          `INSERT INTO ${name} (${columns.join(', ')}) VALUES (${placeholders});`,
-          values,
-        );
+        db.runSync(`INSERT INTO ${name} (${columns.join(', ')}) VALUES (${placeholders});`, values);
       }
       counts[name] = rows.length;
     }
 
-    // Older backups carry no reading_progress_v2 rows: mirror the legacy
+    // Only legacy backups missing the entire table need a mirror.
     // per-book progress into the versioned table under TAMIL_BSI so the
     // Progress tab keeps showing that history instead of starting empty.
-    const hasVersionedProgress = tableRows(backup, 'reading_progress_v2').length > 0;
+    const hasVersionedProgress = backup.tables.reading_progress_v2 !== undefined;
     if (!hasVersionedProgress && counts.reading_progress > 0) {
       db.runSync(
-        `INSERT INTO reading_progress_v2 (version_id, book_id, chapter, read_date)
-         SELECT 'TAMIL_BSI', book_id, chapter, read_date FROM reading_progress;`,
+        `INSERT INTO reading_progress_v2 (version_id, book_id, chapter, read_date,is_read)
+         SELECT 'TAMIL_BSI', book_id, chapter, read_date,1 FROM reading_progress WHERE is_read=1;`,
       );
       counts.reading_progress_v2 = counts.reading_progress;
     }
@@ -497,13 +557,14 @@ export function restoreBackup(backup: BackupFile): RestoreResult {
     resyncAutoincrementSequences();
   });
 
+  rebuildReadChapterIndex();
   notifyProgressUpdated();
 
   return { counts, total: TABLE_NAMES.reduce((sum, name) => sum + (counts[name] ?? 0), 0) };
 }
 
-/** Restore from an arbitrary JSON backup string (throws on invalid content). */
-export function restoreBackupFromString(raw: string): RestoreResult {
+/** Parse once so confirmation applies to the exact data that was previewed. */
+export function parseBackup(raw: string): BackupFile {
   let payload: unknown;
   try {
     const cleaned = raw.replace(/^﻿/, '').trim();
@@ -511,7 +572,28 @@ export function restoreBackupFromString(raw: string): RestoreResult {
   } catch {
     throw new Error('Could not read the backup file (invalid JSON).');
   }
-  return restoreBackup(validateBackupFile(payload));
+  const backup = validateBackupFile(payload);
+  if (backup.schemaVersion > BACKUP_SCHEMA_VERSION)
+    throw new Error('This file requires a newer version of Selah.');
+  return backup;
+}
+
+export function restoreBackupFromString(raw: string): RestoreResult {
+  return restoreBackup(parseBackup(raw));
+}
+
+// A recovery copy is local only. Never open a share dialog or replace a
+// user-selected file while preparing to restore.
+export async function restoreWithRecovery(backup: BackupFile) {
+  const { dateFolder, timePart } = getBackupTimestampParts();
+  const dir = selahBackupDirForDate(dateFolder);
+  await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+  const uri = `${dir}Before_restore_${timePart}_${Date.now()}.json`;
+  const raw = JSON.stringify(buildBackupFile());
+  await FileSystem.writeAsStringAsync(uri, raw, { encoding: FileSystem.EncodingType.UTF8 });
+  if ((await FileSystem.readAsStringAsync(uri)) !== raw)
+    throw new Error('Could not verify the recovery copy. Your data is unchanged.');
+  return restoreBackup(backup);
 }
 
 /** Restore from any URI (file://, content://, etc.) using sandbox-safe reader. */
@@ -521,10 +603,10 @@ export async function restoreBackupFromUri(uri: string): Promise<RestoreResult> 
 }
 
 /**
- * Open system document picker and restore JSON backup.
+ * Pick and validate a file without making changes.
  * Uses copyToCacheDirectory: false to prevent Expo Go sandbox errors.
  */
-export async function restoreBackupFromPicker(): Promise<RestoreResult | null> {
+export async function pickBackup(): Promise<{ file: BackupFile; name: string } | null> {
   let result: DocumentPicker.DocumentPickerResult;
   try {
     result = await DocumentPicker.getDocumentAsync({
@@ -543,7 +625,7 @@ export async function restoreBackupFromPicker(): Promise<RestoreResult | null> {
   if (!asset?.uri) return null;
 
   const raw = await readPickedBackupUri(asset.uri);
-  return restoreBackupFromString(raw);
+  return { file: parseBackup(raw), name: asset.name };
 }
 
 /**
@@ -577,7 +659,8 @@ export async function listLocalBackups(): Promise<SavedBackupItem[]> {
                 dateFolder: entry,
                 displayPath: `SelahBible/Backups/${entry}/${file}`,
                 size: fileInfo.exists && !fileInfo.isDirectory ? fileInfo.size : undefined,
-                modificationTime: fileInfo.exists && !fileInfo.isDirectory ? fileInfo.modificationTime : undefined,
+                modificationTime:
+                  fileInfo.exists && !fileInfo.isDirectory ? fileInfo.modificationTime : undefined,
               });
             }
           }
@@ -589,7 +672,8 @@ export async function listLocalBackups(): Promise<SavedBackupItem[]> {
           dateFolder: '',
           displayPath: `SelahBible/Backups/${entry}`,
           size: entryInfo.exists && !entryInfo.isDirectory ? entryInfo.size : undefined,
-          modificationTime: entryInfo.exists && !entryInfo.isDirectory ? entryInfo.modificationTime : undefined,
+          modificationTime:
+            entryInfo.exists && !entryInfo.isDirectory ? entryInfo.modificationTime : undefined,
         });
       }
     }
@@ -597,6 +681,9 @@ export async function listLocalBackups(): Promise<SavedBackupItem[]> {
     return [];
   }
 
-  items.sort((a, b) => (b.modificationTime ?? 0) - (a.modificationTime ?? 0) || b.fileName.localeCompare(a.fileName));
+  items.sort(
+    (a, b) =>
+      (b.modificationTime ?? 0) - (a.modificationTime ?? 0) || b.fileName.localeCompare(a.fileName),
+  );
   return items;
 }

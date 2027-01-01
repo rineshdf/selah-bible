@@ -1,69 +1,60 @@
-/**
- * Tab 6: Bible Library manager.
- *
- * "Installed on Device" lists every version registered in
- * `@installed_bible_versions_v2` (language tag, full title, Use / Active, ✕
- * delete). "Available Bibles" appears only while actively searching —
- * without a query the screen shows just the installed library and
- * Search Results show the matched catalog.
- * and synchronously filters the merged catalog (`POPULAR_BIBLE_VERSIONS` +
- * the one-flight `bibles/_catalog_cache.json`) whenever the user types — no
- * debounced network search. The header carries a Backup pill opening the
- * export/restore sheet.
- */
-
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { Chevron, GroupAction } from '@/components/Disclosure';
+import { Segments } from '@/components/Motion';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import AppHeader from '@/components/AppHeader';
+import { memo, useRef, useDeferredValue, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
-  Modal,
+  Keyboard,
+  Alert,
+  Linking,
   Platform,
   Pressable,
-  ScrollView,
-  StatusBar,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
-import { useFocusEffect } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Action, Sheet, kit, Glyph } from '@/components/FieldKit';
+import { useFocusEffect, useRouter } from 'expo-router';
+
 import { useAppTheme } from '@/constants/ThemeContext';
 import type { AppTheme } from '@/constants/colors';
 import {
   POPULAR_BIBLE_VERSIONS,
-  dropFailingVersions,
   filterVersions,
   groupVersionsByLanguage,
   getMergedCatalogVersions,
   type DownloadableVersion,
 } from '@/constants/versionCatalog';
-import SelahAppIconSvg from '@/components/SelahAppIconSvg';
+
 import {
   deleteBibleVersion,
   downloadBibleVersion,
   getActiveVersionId,
   getInstalledVersions,
-  isVersionDownloaded,
+  bibleStorage,
+  removeBundledDuplicate,
+  getVersionBooksManifest,
   normalizeVersionId,
   setActiveVersionId,
   TAMIL_BSI_ID,
   type BibleVersionMeta,
 } from '@/db/bibleLoader';
-import {
-  exportBackup,
-  listLocalBackups,
-  restoreBackupFromPicker,
-  restoreBackupFromUri,
-  type SavedBackupItem,
-} from '@/db/backupManager';
+import BackupCenter from '@/components/BackupCenter';
+import { AppearanceSwitch } from '@/components/Appearance';
 import { initStorageDirectories } from '@/db/storagePaths';
 import { ScalePressable } from '@/components/ScalePressable';
-import { BackupCloudSvg, SunMoonSvg } from '@/components/SvgIcons';
 
 type VersionRow =
-  | { kind: 'section'; key: string; label: string; totalCount?: number; onExpandAll?: () => void; onCollapseAll?: () => void }
+  | {
+      kind: 'section';
+      key: string;
+      label: string;
+      allOpen: boolean;
+      toggleAll: () => void;
+    }
   | { kind: 'group'; key: string; label: string; count: number; groupKey: string }
   | { kind: 'installed-group'; key: string; label: string; count: number; groupKey: string }
   | { kind: 'installed'; key: string; meta: BibleVersionMeta; active: boolean }
@@ -81,8 +72,8 @@ interface LibraryRowProps {
   styles: ReturnType<typeof makeStyles>;
   activeId: string;
   downloaded: Record<string, boolean>;
-  progress: Record<string, number>;
-  expandedAvailableLangs: Record<string, boolean>;
+  percent?: number;
+  expanded: boolean;
   onToggleGroup: (groupKey: string) => void;
   onToggleInstalledGroup: (groupKey: string) => void;
   onSwitch: (versionId: string) => void;
@@ -102,8 +93,8 @@ const LibraryRow = memo(function LibraryRow({
   styles,
   activeId,
   downloaded,
-  progress,
-  expandedAvailableLangs,
+  percent,
+  expanded,
   onToggleGroup,
   onToggleInstalledGroup,
   onSwitch,
@@ -113,39 +104,11 @@ const LibraryRow = memo(function LibraryRow({
 }: LibraryRowProps) {
   if (item.kind === 'section') {
     return (
-      <View style={styles.sectionHeading}>
-        <View style={styles.sectionHeadingRow}>
-          <Text style={styles.sectionHeadingText}>{item.label}</Text>
-          {item.totalCount !== undefined && (
-            <View style={styles.sectionCountBadge}>
-              <Text style={styles.sectionCountBadgeText}>{item.totalCount}</Text>
-            </View>
-          )}
-          {item.onExpandAll || item.onCollapseAll ? (
-            <View style={styles.sectionActions}>
-              {item.onExpandAll && (
-                <ScalePressable
-                  style={styles.expandAllPill}
-                  onPress={item.onExpandAll}
-                  accessibilityRole="button"
-                  accessibilityLabel="Expand all language groups"
-                >
-                  <Text style={styles.expandAllPillText}>Expand All</Text>
-                </ScalePressable>
-              )}
-              {item.onCollapseAll && (
-                <ScalePressable
-                  style={styles.collapseAllPill}
-                  onPress={item.onCollapseAll}
-                  accessibilityRole="button"
-                  accessibilityLabel="Collapse all language groups"
-                >
-                  <Text style={styles.collapseAllPillText}>Collapse All</Text>
-                </ScalePressable>
-              )}
-            </View>
-          ) : null}
-        </View>
+      <View style={styles.sectionHeadingRow}>
+        <Text numberOfLines={1} adjustsFontSizeToFit style={styles.sectionHeadingText}>
+          {item.label}
+        </Text>
+        <GroupAction noun="versions" open={item.allOpen} toggle={item.toggleAll} />
       </View>
     );
   }
@@ -153,7 +116,7 @@ const LibraryRow = memo(function LibraryRow({
     return <Text style={styles.emptyText}>{item.label}</Text>;
   }
   if (item.kind === 'installed-group') {
-    const isCollapsed = Boolean(expandedAvailableLangs[item.groupKey] === false);
+    const isCollapsed = !expanded;
     return (
       <ScalePressable
         style={styles.installedGroupHeader}
@@ -162,36 +125,50 @@ const LibraryRow = memo(function LibraryRow({
         accessibilityState={{ expanded: !isCollapsed }}
         accessibilityLabel={`${!isCollapsed ? 'Collapse' : 'Expand'} ${item.label}`}
       >
-        <Text numberOfLines={1} style={styles.installedGroupTitle}>{item.label}</Text>
+        <Text numberOfLines={1} style={styles.installedGroupTitle}>
+          {item.label}
+        </Text>
         {/* pointerEvents none: whole header row stays one tap target. */}
         <View style={styles.groupHeaderRight} pointerEvents="none">
           <View style={styles.installedGroupBadge}>
             <Text style={styles.installedGroupBadgeText}>{item.count}</Text>
           </View>
-          <Text style={styles.groupChevron}>{!isCollapsed ? '▾' : '▸'}</Text>
+          <Chevron open={expanded} />
         </View>
       </ScalePressable>
     );
   }
   if (item.kind === 'group') {
-    const isCollapsed = Boolean(expandedAvailableLangs[item.groupKey] === false);
+    const isCollapsed = !expanded;
     return (
-      <ScalePressable
+      <Pressable
         style={styles.languageHeader}
         onPress={() => onToggleGroup(item.groupKey)}
         accessibilityRole="button"
         accessibilityState={{ expanded: !isCollapsed }}
         accessibilityLabel={`${!isCollapsed ? 'Collapse' : 'Expand'} ${item.label}`}
       >
-        <Text numberOfLines={1} style={styles.languageHeaderText}>{item.label}</Text>
+        <Text numberOfLines={1} style={styles.languageHeaderText}>
+          {item.label}
+        </Text>
         {/* pointerEvents none: whole header row stays one tap target. */}
         <View style={styles.groupHeaderRight} pointerEvents="none">
           <View style={styles.languageGroupBadge}>
             <Text style={styles.languageGroupBadgeText}>{item.count}</Text>
           </View>
-          <Text style={styles.groupChevron}>{!isCollapsed ? '▾' : '▸'}</Text>
+          <View
+            style={{
+              width: 9,
+              height: 9,
+              marginHorizontal: 5,
+              borderRightWidth: 1.8,
+              borderBottomWidth: 1.8,
+              borderColor: styles.languageGroupBadgeText.color,
+              transform: [{ rotate: expanded ? '45deg' : '-45deg' }],
+            }}
+          />
         </View>
-      </ScalePressable>
+      </Pressable>
     );
   }
 
@@ -201,18 +178,22 @@ const LibraryRow = memo(function LibraryRow({
     return (
       <View style={styles.versionCard}>
         <View style={styles.installedRow}>
-          {/* FIX 1 — title + short code on the left, actions right-aligned. */}
           <View style={styles.installedInfo}>
-            <Text style={styles.installedTitle} numberOfLines={2}>{meta.name}</Text>
+            <Text style={styles.installedTitle}>{meta.name}</Text>
             <Text numberOfLines={1} style={styles.installedCode}>
               {meta.shortName}
               {isBundled ? ' · Included' : ''}
+            </Text>
+            <Text style={styles.installedCode}>
+              {isBundled ? '66 books · 1,189 chapters' : (meta.coverage ?? 'Check in Storage')}
             </Text>
           </View>
           <View style={styles.installedActions}>
             {active ? (
               <View style={styles.activeChip}>
-                <Text style={styles.activeChipText}>Active ✓</Text>
+                <View accessible accessibilityLabel="Active">
+                  <Glyph name="check" color={styles.activeChipText.color} size={24} active />
+                </View>
               </View>
             ) : (
               <ScalePressable
@@ -231,7 +212,7 @@ const LibraryRow = memo(function LibraryRow({
                 accessibilityRole="button"
                 accessibilityLabel={`Delete ${meta.shortName}`}
               >
-                <Text style={styles.deleteXText}>✕</Text>
+                <Glyph name="trash" color={styles.installedCode.color} size={18} />
               </ScalePressable>
             ) : null}
           </View>
@@ -243,18 +224,32 @@ const LibraryRow = memo(function LibraryRow({
   const version = item.version;
   const isActive = normalizeVersionId(activeId) === normalizeVersionId(version.id);
   const isDownloaded = downloaded[version.id] === true;
-  const percent = progress[version.id];
+
   return (
     <View style={styles.versionCard}>
       <View style={styles.versionHeader}>
         <View style={styles.versionMeta}>
-          <Text style={styles.versionName} numberOfLines={2}>{version.name}</Text>
+          <Text style={styles.versionName}>{version.name}</Text>
           <Text style={styles.versionSub}>
-            {version.languageName} · {version.shortName}{version.source === 'bundled' ? ' · Included' : ''}
+            {version.languageName} · {version.shortName}
+            {version.source === 'bundled' ? ' · Included' : ''}
           </Text>
         </View>
         {isActive ? <Text style={styles.activeBadgeText}>Active ✓</Text> : null}
       </View>
+      {version.licenseName && (
+        <Pressable
+          accessibilityRole="link"
+          onPress={() => {
+            if (version.licenseUrl?.startsWith('https://'))
+              void Linking.openURL(version.licenseUrl).catch(() => Alert.alert('Cannot open link'));
+          }}
+        >
+          <Text style={[styles.versionSub, { textDecorationLine: 'underline', paddingVertical: 6 }]}>
+            {version.licenseName}
+          </Text>
+        </Pressable>
+      )}
       {percent !== undefined ? (
         <View style={styles.progressRow}>
           <View style={styles.progressTrack}>
@@ -279,14 +274,20 @@ const LibraryRow = memo(function LibraryRow({
           </>
         ) : (
           <ScalePressable
-            style={[styles.actionButton, styles.downloadButton, percent !== undefined ? styles.buttonBusy : null]}
+            style={[
+              styles.actionButton,
+              styles.downloadButton,
+              percent !== undefined ? styles.buttonBusy : null,
+            ]}
             onPress={() => onDownload(version)}
             disabled={percent !== undefined}
             accessibilityRole="button"
             accessibilityLabel={`Download ${version.shortName}`}
           >
             {percent !== undefined ? <ActivityIndicator size="small" color={accent} /> : null}
-            <Text style={styles.downloadText}>{percent !== undefined ? 'Downloading…' : 'Download'}</Text>
+            <Text style={styles.downloadText}>
+              {percent !== undefined ? 'Downloading…' : 'Download'}
+            </Text>
           </ScalePressable>
         )}
       </View>
@@ -295,70 +296,33 @@ const LibraryRow = memo(function LibraryRow({
 });
 
 export default function BiblesScreen() {
-  const { theme, themeMode, toggleTheme } = useAppTheme();
+  const list = useRef<FlatList<VersionRow>>(null);
+  const [locked, setLocked] = useState(false);
+  const downloads = useRef(new Set<string>());
+  const { theme } = useAppTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
-  const insets = useSafeAreaInsets();
-  /**
-   * Guaranteed top inset for the Backup & Restore <Modal>. Android
-   * edge-to-edge can draw the floating card under the status bar and camera
-   * cutout, so the backdrop never lets it rise above the platform status bar
-   * height + a 36px floor.
-   */
-  const topModalInset = Math.max(
-    insets.top,
-    Platform.OS === 'android' ? (StatusBar.currentHeight ?? 36) : 0,
-    36,
-  );
-
   const [backupOpen, setBackupOpen] = useState(false);
+  const router = useRouter();
+  const [discover, setDiscover] = useState(false);
+  const [storage, setStorage] = useState<Record<string, number> | null>(null);
   const [query, setQuery] = useState('');
   const [catalog, setCatalog] = useState<DownloadableVersion[]>([]);
   const [downloaded, setDownloaded] = useState<Record<string, boolean>>({});
   const [activeId, setActive] = useState('');
   const [progress, setProgress] = useState<Record<string, number>>({});
   const [installedMetas, setInstalledMetas] = useState<BibleVersionMeta[]>([]);
-  const [backupBusy, setBackupBusy] = useState<string | null>(null);
-  const [lastSavedBackupPath, setLastSavedBackupPath] = useState<{
-    dateFolder: string;
-    fileName: string;
-    displayPath: string;
-  } | null>(null);
-  const [savedBackups, setSavedBackups] = useState<SavedBackupItem[]>([]);
-  const [loadingSavedBackups, setLoadingSavedBackups] = useState(false);
   const [expandedAvailableLangs, setExpandedAvailableLangs] = useState<Record<string, boolean>>({});
 
-  const refreshSavedBackups = useCallback(async () => {
-    setLoadingSavedBackups(true);
-    try {
-      const list = await listLocalBackups();
-      setSavedBackups(list);
-    } catch {
-      setSavedBackups([]);
-    } finally {
-      setLoadingSavedBackups(false);
-    }
-  }, []);
-
   useEffect(() => {
-    if (!backupOpen) return;
-    const timer = setTimeout(() => {
-      void refreshSavedBackups();
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [backupOpen, refreshSavedBackups]);
-
-  /** One-flight fetch of the merged catalog (popular + online, deduped), with
-   * a health probe (Task 7) dropping dead popular ids before they can appear
-   * in any search. */
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void getMergedCatalogVersions()
-        .then(async (versions) => {
-          setCatalog(await dropFailingVersions(versions, 12));
-        })
-        .catch(() => undefined);
-    }, 0);
-    return () => clearTimeout(timer);
+    let live = true;
+    getMergedCatalogVersions()
+      .then((list) => {
+        if (live) setCatalog(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
   }, []);
 
   const refresh = useCallback(async () => {
@@ -366,59 +330,14 @@ export default function BiblesScreen() {
     setActive(await getActiveVersionId());
     const metas = await getInstalledVersions();
     setInstalledMetas(metas);
-    const downloadedMap: Record<string, boolean> = {};
-    await Promise.all(
-      [...POPULAR_BIBLE_VERSIONS.map((version) => version.id), ...metas.map((meta) => meta.id)]
-        .map(async (id) => {
-          downloadedMap[id] = await isVersionDownloaded(id);
-        }),
-    );
-    setDownloaded(downloadedMap);
+    setDownloaded(Object.fromEntries(metas.map((m) => [m.id, true])));
   }, []);
-
-  /** Compute live counts for versions and languages in the merged catalog. */
-  const totalValidVersionsCount = useMemo(() => {
-    const byId = new Map<string, DownloadableVersion>();
-    for (const version of [...POPULAR_BIBLE_VERSIONS, ...catalog]) {
-      const key = normalizeVersionId(version.id);
-      if (!byId.has(key)) byId.set(key, version);
-    }
-    // Filter out invalid/broken versions (0 books, missing provider URLs)
-    let count = 0;
-    for (const version of byId.values()) {
-      const hasProvider = Boolean(version.helloaoTranslationId || version.downloadUrl);
-      if (hasProvider) count++;
-    }
-    return count;
-  }, [catalog]);
-
-  const totalValidLanguagesCount = useMemo(() => {
-    const byId = new Map<string, DownloadableVersion>();
-    for (const version of [...POPULAR_BIBLE_VERSIONS, ...catalog]) {
-      const key = normalizeVersionId(version.id);
-      if (!byId.has(key)) byId.set(key, version);
-    }
-    const languages = new Set<string>();
-    for (const version of byId.values()) {
-      const hasProvider = Boolean(version.helloaoTranslationId || version.downloadUrl);
-      if (hasProvider && version.languageName?.trim()) {
-        const baseLang = version.languageName.split('(')[0].trim().toLowerCase();
-        languages.add(baseLang);
-      }
-    }
-    return languages.size;
-  }, [catalog]);
 
   useFocusEffect(
     useCallback(() => {
       void refresh();
     }, [refresh]),
   );
-
-  useEffect(() => {
-    const timer = setTimeout(() => void refresh(), 0);
-    return () => clearTimeout(timer);
-  }, [refresh]);
 
   /** Popular catalog first, then the online catalog — deduped by version id. */
   const searchSource = useMemo<DownloadableVersion[]>(() => {
@@ -454,65 +373,52 @@ export default function BiblesScreen() {
     });
   }, [installedMetas]);
 
-  // Expand/Collapse all for available groups. Expand All builds `next` from
-  // the displayed available groups (all true); Collapse All clears them.
-  const expandAllAvailable = useCallback(() => {
-    setExpandedAvailableLangs((previous) => {
-      const installedIds = new Set(installedMetas.map((meta) => normalizeVersionId(meta.id)));
-      const source = query.trim() ? filterVersions(query.trim(), searchSource) : POPULAR_BIBLE_VERSIONS;
-      const matchingAvailable = source.filter((version) => !installedIds.has(normalizeVersionId(version.id)));
-      const availableGroups = groupVersionsByLanguage(matchingAvailable);
-      const next = { ...previous };
-      availableGroups.forEach((group) => {
-        next[group.language.trim()] = true;
-      });
-      return next;
-    });
-  }, [installedMetas, query, searchSource]);
-
-  const collapseAllAvailable = useCallback(() => {
-    setExpandedAvailableLangs((previous) => {
-      const installedIds = new Set(installedMetas.map((meta) => normalizeVersionId(meta.id)));
-      const source = query.trim() ? filterVersions(query.trim(), searchSource) : POPULAR_BIBLE_VERSIONS;
-      const matchingAvailable = source.filter((version) => !installedIds.has(normalizeVersionId(version.id)));
-      const availableGroups = groupVersionsByLanguage(matchingAvailable);
-      const next = { ...previous };
-      availableGroups.forEach((group) => {
-        delete next[group.language.trim()];
-      });
-      return next;
-    });
-  }, [installedMetas, query, searchSource]);
-
-  // Auto-expand available groups when searching; reset available expansion
-  // when the search is cleared. Deferred via setTimeout so the state update
-  // isn't synchronous in the effect body (avoids cascading renders).
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const normalizedQuery = query.trim();
-      if (!normalizedQuery.length) {
-        setExpandedAvailableLangs({});
-        return;
-      }
-      setExpandedAvailableLangs((previous) => {
-        const installedIds = new Set(installedMetas.map((meta) => normalizeVersionId(meta.id)));
-        const source = filterVersions(normalizedQuery, searchSource);
-        const matchingAvailable = source.filter((version) => !installedIds.has(normalizeVersionId(version.id)));
-        const availableGroups = groupVersionsByLanguage(matchingAvailable);
-        const next = { ...previous };
-        availableGroups.forEach((group) => {
-          next[group.language.trim()] = true;
-        });
+  const deferred = useDeferredValue(query.trim());
+  const term = query.trim() ? deferred : '';
+  // Prepare the small featured index once, independent of the active pane.
+  const installedIds = useMemo(
+    () => new Set(installedMetas.map((m) => normalizeVersionId(m.id))),
+    [installedMetas],
+  );
+  const featured = useMemo(
+    () =>
+      groupVersionsByLanguage(
+        POPULAR_BIBLE_VERSIONS.filter((v) => !installedIds.has(normalizeVersionId(v.id))),
+      ),
+    [installedIds],
+  );
+  const availableGroups = useMemo(
+    () =>
+      term
+        ? groupVersionsByLanguage(
+            filterVersions(term, searchSource).filter(
+              (v) => !installedIds.has(normalizeVersionId(v.id)),
+            ),
+          )
+        : featured,
+    [term, searchSource, installedIds, featured],
+  );
+  const changeSearch = (text: string) => {
+    setQuery(text);
+    setExpandedAvailableLangs((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([k]) => k.startsWith('installed-group:'))),
+    );
+  };
+  const setVisibleGroups = useCallback(
+    (expanded: boolean) => {
+      setExpandedAvailableLangs((prev) => {
+        const next = { ...prev };
+        for (const group of availableGroups) next[group.language.trim()] = expanded;
         return next;
       });
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [query, installedMetas, searchSource]);
+    },
+    [availableGroups],
+  );
+  const expandAllAvailable = useCallback(() => setVisibleGroups(true), [setVisibleGroups]);
+  const collapseAllAvailable = useCallback(() => setVisibleGroups(false), [setVisibleGroups]);
 
-  const rows = useMemo<VersionRow[]>(() => {
+  const installedRows = useMemo<VersionRow[]>(() => {
     const rows: VersionRow[] = [];
-    const normalizedQuery = query.trim();
-    const isSearching = normalizedQuery.length > 0;
 
     // Installed on Device section
     const installedGroups = new Map<string, { label: string; metas: BibleVersionMeta[] }>();
@@ -526,27 +432,26 @@ export default function BiblesScreen() {
       }
     }
     const activeNormalized = normalizeVersionId(activeId);
-    const activeMeta = installedMetas.find(
-      (meta) => normalizeVersionId(meta.id) === activeNormalized,
-    );
-    const activeLanguageKey = languageGroupKey(
-      activeMeta?.language?.trim() || 'Tamil',
-    );
+    const activeMeta = installedMetas.find((meta) => normalizeVersionId(meta.id) === activeNormalized);
+    const activeLanguageKey = languageGroupKey(activeMeta?.language?.trim() || 'Tamil');
     const orderedInstalledGroups = [...installedGroups.entries()].sort(([keyA], [keyB]) => {
       if (keyA === activeLanguageKey && keyB !== activeLanguageKey) return -1;
       if (keyB === activeLanguageKey && keyA !== activeLanguageKey) return 1;
       return keyA.localeCompare(keyB);
     });
 
-    rows.push({
-      kind: 'section',
-      key: 'installed-section',
-      label: 'Installed on Device',
-      totalCount: installedMetas.length,
-      onExpandAll: expandAllInstalled,
-      onCollapseAll: collapseAllInstalled,
-    });
-
+    if (installedGroups.size > 1) {
+      const allOpen = orderedInstalledGroups.every(
+        ([key]) => expandedAvailableLangs['installed-group:' + key] !== false,
+      );
+      rows.push({
+        kind: 'section',
+        key: 'installed-section',
+        label: `${installedGroups.size} languages`,
+        allOpen,
+        toggleAll: allOpen ? collapseAllInstalled : expandAllInstalled,
+      });
+    }
     if (installedMetas.length === 0) {
       rows.push({
         kind: 'empty',
@@ -563,7 +468,7 @@ export default function BiblesScreen() {
           label: group.label,
           count: group.metas.length,
         });
-        const isCollapsed = Boolean(expandedAvailableLangs[groupKey] === false);
+        const isCollapsed = installedGroups.size > 1 && expandedAvailableLangs[groupKey] === false;
         if (isCollapsed) continue;
         for (const meta of group.metas) {
           rows.push({
@@ -576,26 +481,47 @@ export default function BiblesScreen() {
       }
     }
 
-    // Available Bibles / Search Results section — hidden completely until the
-    // user is actively searching; only Search Results show then.
-    if (!isSearching) {
-      return rows;
+    return installedGroups.size > 1
+      ? rows
+      : rows.filter((r) => r.kind !== 'section' && r.kind !== 'installed-group');
+  }, [activeId, installedMetas, expandedAvailableLangs, collapseAllInstalled, expandAllInstalled]);
+  const discoverRows = useMemo<VersionRow[]>(() => {
+    const rows: VersionRow[] = [];
+    const normalizedQuery = term;
+    const isSearching = !!term;
+    const activeNormalized = normalizeVersionId(activeId);
+    if (isSearching) {
+      for (const meta of installedMetas) {
+        if (
+          [meta.name, meta.shortName, meta.language, meta.id]
+            .join(' ')
+            .toLowerCase()
+            .includes(normalizedQuery.toLowerCase())
+        ) {
+          rows.push({
+            kind: 'installed',
+            key: 'match:' + meta.id,
+            meta,
+            active: meta.id === activeNormalized,
+          });
+        }
+      }
     }
-
-    const installedIds = new Set(installedMetas.map((meta) => normalizeVersionId(meta.id)));
-    const source = filterVersions(normalizedQuery, searchSource);
-    const matchingAvailable = source.filter((version) => !installedIds.has(normalizeVersionId(version.id)));
-    const availableGroups = groupVersionsByLanguage(matchingAvailable);
-
-    rows.push({
-      kind: 'section',
-      key: 'available-section',
-      label: `Search Results (${matchingAvailable.length})`,
-      onExpandAll: availableGroups.length > 0 ? expandAllAvailable : undefined,
-      onCollapseAll: availableGroups.length > 0 ? collapseAllAvailable : undefined,
-    });
-
-    if (availableGroups.length === 0) {
+    if (!availableGroups.length && rows.some((row) => row.kind === 'installed') && isSearching)
+      return rows;
+    if (availableGroups.length > 1) {
+      const allOpen = availableGroups.every(
+        (group) => expandedAvailableLangs[group.language.trim()] ?? isSearching,
+      );
+      rows.push({
+        kind: 'section',
+        key: 'available-section',
+        label: `${availableGroups.length} languages`,
+        allOpen,
+        toggleAll: allOpen ? collapseAllAvailable : expandAllAvailable,
+      });
+    }
+    if (availableGroups.length === 0 && !rows.some((row) => row.kind === 'installed')) {
       rows.push({
         kind: 'empty',
         key: 'available-empty',
@@ -611,7 +537,7 @@ export default function BiblesScreen() {
         label: group.label,
         count: group.versions.length,
       });
-      if (!!expandedAvailableLangs[groupKey] === false) continue;
+      if (!(expandedAvailableLangs[groupKey] ?? isSearching)) continue;
       for (const version of group.versions) {
         rows.push({ kind: 'version', key: `${groupKey}:${version.id}`, version });
       }
@@ -621,135 +547,161 @@ export default function BiblesScreen() {
     activeId,
     expandedAvailableLangs,
     installedMetas,
-    query,
-    searchSource,
-    expandAllInstalled,
-    collapseAllInstalled,
+    term,
+    availableGroups,
     expandAllAvailable,
     collapseAllAvailable,
   ]);
 
-  const handleDownload = useCallback(async (version: DownloadableVersion) => {
-    if (progress[version.id] !== undefined) return;
-    setProgress((previous) => ({ ...previous, [version.id]: 0 }));
-    try {
-      await downloadBibleVersion(version, (event) => {
-        setProgress((previous) => ({
-          ...previous,
-          [version.id]: Math.max(previous[version.id] ?? 0, event.percent),
-        }));
-      });
-      // Flip the row's state immediately (no spinner flicker) while `refresh`
-      // re-verifies the installed list from disk.
-      setDownloaded((previous) => ({ ...previous, [version.id]: true }));
-      await refresh();
-    } catch (error) {
-      Alert.alert('Download failed', error instanceof Error ? error.message : `Could not download ${version.shortName}.`);
-    } finally {
-      setProgress((previous) => {
-        const next = { ...previous };
-        delete next[version.id];
-        return next;
-      });
-    }
-  }, [progress, refresh]);
-
-  const handleSwitch = useCallback(async (versionId: string) => {
-    await setActiveVersionId(versionId);
-    setActive(await getActiveVersionId());
-  }, []);
-
-  const handleDelete = useCallback((meta: BibleVersionMeta) => {
-    Alert.alert(
-      'Delete Bible',
-      `Remove the downloaded copy of “${meta.shortName}”? You can download it again anytime.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            void deleteBibleVersion(meta.id)
-              .then(() => refresh())
-              .catch((error: unknown) => {
-                Alert.alert('Delete failed', error instanceof Error ? error.message : 'Could not delete this Bible.');
-              });
-          },
-        },
-      ],
-    );
-  }, [refresh]);
-
-  const handleExportBackup = useCallback(async () => {
-    setBackupBusy('export');
-    try {
-      const res = await exportBackup();
-      setLastSavedBackupPath({
-        dateFolder: res.dateFolder,
-        fileName: res.fileName,
-        displayPath: res.displayPath,
-      });
-      Alert.alert('Backup Saved', `Saved in:\n${res.displayPath}`);
-      void refreshSavedBackups();
-    } catch (error) {
-      Alert.alert('Export failed', error instanceof Error ? error.message : 'Could not create the backup file.');
-    } finally {
-      setBackupBusy(null);
-    }
-  }, [refreshSavedBackups]);
-
-  const handleRestoreBackup = useCallback(async () => {
-    setBackupBusy('restore');
-    try {
-      const result = await restoreBackupFromPicker();
-      if (result) {
-        Alert.alert('Backup restored', `${result.total} saved items restored.`);
-        void refreshSavedBackups();
-        void refresh();
+  const rows = discover || term ? discoverRows : installedRows;
+  const handleDownload = useCallback(
+    async (version: DownloadableVersion) => {
+      if (downloads.current.has(version.id)) return;
+      downloads.current.add(version.id);
+      setProgress((previous) => ({ ...previous, [version.id]: 0 }));
+      try {
+        await downloadBibleVersion(version, (event) => {
+          const percent = Math.floor(event.percent);
+          setProgress((previous) =>
+            (previous[version.id] ?? 0) >= percent ? previous : { ...previous, [version.id]: percent },
+          );
+        });
+        // Flip the row's state immediately (no spinner flicker) while `refresh`
+        // re-verifies the installed list from disk.
+        setDownloaded((previous) => ({ ...previous, [version.id]: true }));
+        await refresh();
+        const manifest = await getVersionBooksManifest(version.id);
+        if (manifest.some((b) => b.offlineChapters)) {
+          setQuery('');
+          setDiscover(false);
+          setExpandedAvailableLangs({});
+        } else
+          Alert.alert(
+            'Online access only',
+            'Only the list of books was available. An internet connection is required for uncached chapters. Retry the download from Storage.',
+          );
+      } catch (error) {
+        Alert.alert(
+          'Download failed',
+          error instanceof Error ? error.message : `Could not download ${version.shortName}.`,
+        );
+      } finally {
+        downloads.current.delete(version.id);
+        setProgress((previous) => {
+          const next = { ...previous };
+          delete next[version.id];
+          return next;
+        });
       }
-    } catch (error) {
-      Alert.alert('Restore failed', error instanceof Error ? error.message : 'Could not restore the backup.');
-    } finally {
-      setBackupBusy(null);
+    },
+    [refresh],
+  );
+
+  const handleSwitch = useCallback(
+    async (versionId: string) => {
+      try {
+        const manifest = await getVersionBooksManifest(versionId);
+        if (!manifest.length) throw Error('Repair this version in Storage before opening it.');
+        const saved = JSON.parse((await AsyncStorage.getItem('bible.reader.lastPosition')) || 'null');
+        const hasChapter = manifest.some(
+          (b) => b.bookId === saved?.bookId && b.availableChapters.includes(saved?.chapter),
+        );
+        const first = manifest[0];
+        const start = first.availableChapters[0];
+        const open = async () => {
+          await setActiveVersionId(versionId);
+          await AsyncStorage.setItem('@progress_selected_version', versionId);
+          setActive(versionId);
+          router.navigate({
+            pathname: '/(tabs)',
+            params: {
+              jumpBook: String(hasChapter ? saved.bookId : first.bookId),
+              jumpChapter: String(hasChapter ? saved.chapter : start),
+              resumeVerse: String(hasChapter ? (saved.verse ?? 1) : 1),
+              jumpKey: String(Date.now()),
+            },
+          });
+        };
+        if (saved && !hasChapter)
+          Alert.alert('Passage unavailable', `Open ${first.nativeName} ${start} instead?`, [
+            { text: 'Stay' },
+            {
+              text: 'Open',
+              onPress: () => void open().catch(() => Alert.alert('Could not switch versions')),
+            },
+          ]);
+        else await open();
+      } catch (e) {
+        Alert.alert('Version unavailable', e instanceof Error ? e.message : 'Check the download.');
+      }
+    },
+    [router],
+  );
+
+  const inspect = async (meta: BibleVersionMeta) => {
+    try {
+      const books = await getVersionBooksManifest(meta.id);
+      const offline = books.reduce((n, b) => n + b.offlineChapters, 0);
+      const all = books.reduce((n, b) => n + b.availableChapters.length, 0);
+      const source = searchSource.find((x) => x.id === meta.id);
+      Alert.alert(
+        meta.shortName,
+        `${books.length} books, ${all} chapters. ${offline} chapters in the main file.${all > offline ? ' Other chapters may need internet.' : ''}`,
+        [
+          { text: 'Close' },
+          ...(meta.id !== TAMIL_BSI_ID && source
+            ? [
+                {
+                  text: 'Download again',
+                  onPress: () => {
+                    setStorage(null);
+                    void handleDownload(source);
+                  },
+                },
+              ]
+            : []),
+        ],
+      );
+    } catch {
+      Alert.alert('Unable to check the saved version.');
     }
-  }, [refresh, refreshSavedBackups]);
-
-  const handleRestoreSavedItem = useCallback((item: SavedBackupItem) => {
-    Alert.alert(
-      'Restore Backup',
-      `Restore all saved items from "${item.fileName}"?\n\nThis will restore your highlights, messages, daily walk entries, and reading progress.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Restore',
-          onPress: () => {
-            void (async () => {
-              setBackupBusy(`restore_${item.uri}`);
-              try {
-                const result = await restoreBackupFromUri(item.uri);
-                Alert.alert('Backup restored', `${result.total} saved items restored.`);
-                void refreshSavedBackups();
-                void refresh();
-              } catch (error) {
-                Alert.alert('Restore failed', error instanceof Error ? error.message : 'Could not restore the backup.');
-              } finally {
-                setBackupBusy(null);
-              }
-            })();
+  };
+  const handleDelete = useCallback(
+    (meta: BibleVersionMeta) => {
+      Alert.alert(
+        'Delete Bible',
+        `Remove the downloaded copy of “${meta.shortName}”? You can download it again anytime.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Delete',
+            style: 'destructive',
+            onPress: () => {
+              void deleteBibleVersion(meta.id)
+                .then(() => refresh())
+                .catch((error: unknown) => {
+                  Alert.alert(
+                    'Delete failed',
+                    error instanceof Error ? error.message : 'Could not delete this Bible.',
+                  );
+                });
+            },
           },
-        },
-      ],
-    );
-  }, [refresh, refreshSavedBackups]);
+        ],
+      );
+    },
+    [refresh],
+  );
 
-  const toggleGroup = useCallback((groupKey: string) => {
-    setExpandedAvailableLangs((previous) => {
-      // Default state is expanded, so an untouched key flips to collapsed
-      // on the first tap instead of staying a no-op.
-      const currentIsExpanded = previous[groupKey] !== undefined ? previous[groupKey] : true;
-      return { ...previous, [groupKey]: !currentIsExpanded };
-    });
-  }, []);
+  const toggleGroup = useCallback(
+    (groupKey: string) => {
+      setExpandedAvailableLangs((previous) => {
+        const currentIsExpanded = previous[groupKey] ?? !!term;
+        return { ...previous, [groupKey]: !currentIsExpanded };
+      });
+    },
+    [term],
+  );
 
   const toggleInstalledGroup = useCallback((groupKey: string) => {
     setExpandedAvailableLangs((previous) => {
@@ -760,86 +712,187 @@ export default function BiblesScreen() {
   }, []);
 
   /** Rows feed the memoized `LibraryRow`; every prop stays a stable ref. */
-  const renderItem = useCallback(({ item }: { item: VersionRow }) => (
-    <LibraryRow
-      item={item}
-      styles={styles}
-      activeId={activeId}
-      downloaded={downloaded}
-      progress={progress}
-      expandedAvailableLangs={expandedAvailableLangs}
-      onToggleGroup={toggleGroup}
-      onToggleInstalledGroup={toggleInstalledGroup}
-      onSwitch={handleSwitch}
-      onDelete={handleDelete}
-      onDownload={handleDownload}
-      accent={theme.primaryForeground}
-    />
-  ), [activeId, downloaded, expandedAvailableLangs, handleDelete, handleDownload, handleSwitch, progress, styles, theme.primaryForeground, toggleGroup, toggleInstalledGroup]);
+  const renderItem = useCallback(
+    ({ item }: { item: VersionRow }) => (
+      <LibraryRow
+        item={item}
+        styles={styles}
+        activeId={activeId}
+        downloaded={downloaded}
+        percent={item.kind === 'version' ? progress[item.version.id] : undefined}
+        expanded={
+          item.kind === 'installed-group'
+            ? expandedAvailableLangs[item.groupKey] !== false
+            : item.kind === 'group'
+              ? (expandedAvailableLangs[item.groupKey] ?? !!term)
+              : false
+        }
+        onToggleGroup={toggleGroup}
+        onToggleInstalledGroup={toggleInstalledGroup}
+        onSwitch={handleSwitch}
+        onDelete={handleDelete}
+        onDownload={handleDownload}
+        accent={theme.primaryForeground}
+      />
+    ),
+    [
+      activeId,
+      downloaded,
+      expandedAvailableLangs,
+      term,
+      handleDelete,
+      handleDownload,
+      handleSwitch,
+      progress,
+      styles,
+      theme.primaryForeground,
+      toggleGroup,
+      toggleInstalledGroup,
+    ],
+  );
 
   /** Stable row keys across version/status changes. */
   const rowKey = useCallback((item: VersionRow) => item.key, []);
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.background }]}>
-      {/* Task 2 — one unified header row: Left column (icon + title/subtitle
-          stack, flex 1) and Right actions row (Backup pill + theme toggle,
-          flexShrink 0). numberOfLines + tail ellipsis on the subtitle
-          guarantee zero overlap with the Backup pill on any screen width. */}
-      <View style={[styles.bibleLibraryHeader, { paddingTop: insets.top + 8 }]}>
-        <View style={styles.bibleLibraryHeaderLeft}>
-          <SelahAppIconSvg size={24} color={theme.primary} />
-          <View style={styles.bibleLibraryHeaderTitleColumn}>
-            <Text numberOfLines={1} style={styles.bibleLibraryHeaderMainTitle}>Bible Library</Text>
-            <Text
-              numberOfLines={1}
-              ellipsizeMode="tail"
-              style={styles.bibleLibraryHeaderSubtitle}
+      <AppHeader title="Library" right={<AppearanceSwitch />} />
+      {storage && (
+        <Sheet title="Bible storage" onClose={() => setStorage(null)}>
+          <Text style={{ color: theme.textMuted, lineHeight: 20 }}>
+            {(Object.values(storage).reduce((a, b) => a + b, 0) / 1048576).toFixed(1)} MB · Bibles and
+            cache
+          </Text>
+          {installedMetas.map((meta) => (
+            <Pressable
+              key={meta.id}
+              accessibilityRole="button"
+              onPress={() => inspect(meta)}
+              style={[kit.row, { minHeight: 50 }]}
             >
-              {`${totalValidVersionsCount.toLocaleString()} Versions in ${totalValidLanguagesCount.toLocaleString()} Languages`}
-            </Text>
-          </View>
-        </View>
-        <View style={styles.bibleLibraryHeaderActions}>
-          <ScalePressable
-            style={styles.backupPill}
-            onPress={() => setBackupOpen(true)}
-            accessibilityRole="button"
-            accessibilityLabel="Open backup and restore"
-          >
-            <BackupCloudSvg size={18} color={theme.primary} />
-            <Text style={styles.backupPillText}>Backup</Text>
-          </ScalePressable>
-          <ScalePressable
-            style={styles.headerThemeToggle}
-            onPress={toggleTheme}
-            accessibilityRole="button"
-            accessibilityLabel={`Switch to ${themeMode === 'dark' ? 'light' : 'dark'} theme`}
-          >
-            <SunMoonSvg isDark={themeMode === 'dark'} size={20} color={theme.primary} />
-          </ScalePressable>
-        </View>
+              <Text style={{ color: theme.text, flex: 1, fontSize: 16 }}>{meta.name}</Text>
+              <Text style={{ color: theme.primary, fontWeight: '600' }}>
+                {meta.id === TAMIL_BSI_ID && !storage[meta.id]
+                  ? 'Built in'
+                  : ((storage[meta.id] ?? 0) / 1048576).toFixed(1) + ' MB'}{' '}
+                ›
+              </Text>
+            </Pressable>
+          ))}
+          {!!storage[TAMIL_BSI_ID] && (
+            <Action
+              label="Remove duplicate Tamil Bible"
+              onPress={() =>
+                Alert.alert(
+                  'Remove old copy?',
+                  'The included Bible stays available offline. Only an identical copy will be removed.',
+                  [
+                    { text: 'Cancel' },
+                    {
+                      text: 'Remove',
+                      onPress: () =>
+                        void removeBundledDuplicate()
+                          .then(() => bibleStorage(installedMetas))
+                          .then(setStorage)
+                          .catch((e) => Alert.alert('File kept', e.message)),
+                    },
+                  ],
+                )
+              }
+            />
+          )}
+          <Text style={{ color: theme.textMuted }}>
+            Removing a Bible keeps your notes, progress and backups.
+          </Text>
+        </Sheet>
+      )}
+      <View
+        pointerEvents={locked ? 'none' : 'auto'}
+        style={{
+          width: '100%',
+          maxWidth: 820,
+          alignSelf: 'center',
+          paddingHorizontal: 18,
+          marginBottom: 8,
+        }}
+      >
+        <Segments
+          labels={['My Bibles', 'Discover']}
+          index={discover ? 1 : 0}
+          onSelect={(i) => {
+            Keyboard.dismiss();
+            list.current?.scrollToOffset({ offset: 0, animated: false });
+            if (query) changeSearch('');
+            setBackupOpen(false);
+            setDiscover(i === 1);
+          }}
+        />
       </View>
       <FlatList
+        ref={list}
         style={styles.list}
         contentContainerStyle={styles.listContent}
         data={rows}
         extraData={expandedAvailableLangs}
         keyExtractor={rowKey}
         keyboardShouldPersistTaps="handled"
-        initialNumToRender={15}
-        maxToRenderPerBatch={15}
+        initialNumToRender={9}
+        maxToRenderPerBatch={6}
         windowSize={5}
         removeClippedSubviews={Platform.OS === 'android'}
-        ListHeaderComponent={(
+        ListHeaderComponent={
           <View style={styles.searchWrapper}>
+            {!discover && (
+              <View style={[kit.row, { marginBottom: 10, gap: 0 }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Backup and restore"
+                  disabled={locked}
+                  accessibilityState={{ expanded: backupOpen }}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setBackupOpen((v) => !v);
+                  }}
+                  style={[kit.row, { flex: 1, minHeight: 46, justifyContent: 'center' }]}
+                >
+                  <Glyph name="archive" size={20} color={theme.text} />
+                  <Text style={{ color: theme.text, fontWeight: '600', fontSize: 15 }}>Backups</Text>
+                  <Chevron open={backupOpen} />
+                </Pressable>
+                <View style={{ height: 18, width: 1, backgroundColor: theme.border }} />
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() =>
+                    void bibleStorage(installedMetas)
+                      .then(setStorage)
+                      .catch(() => Alert.alert('Cannot check storage'))
+                  }
+                  style={[kit.row, { flex: 1, minHeight: 46, justifyContent: 'center' }]}
+                >
+                  <Glyph name="library" size={20} color={theme.text} />
+                  <Text style={{ color: theme.text, fontWeight: '600', fontSize: 15 }}>Storage</Text>
+                </Pressable>
+              </View>
+            )}
+            {backupOpen && !discover && (
+              <BackupCenter
+                onBusy={setLocked}
+                onClose={() => setBackupOpen(false)}
+                onRestored={() => void refresh()}
+              />
+            )}
             <View style={styles.searchInputRow}>
               <TextInput
+                underlineColorAndroid="transparent"
                 style={styles.searchInput}
-                placeholder="Search by language or Bible name…"
+                placeholder={
+                  discover
+                    ? `Search ${searchSource.length.toLocaleString()} versions`
+                    : 'Search by language or version'
+                }
                 placeholderTextColor={theme.textMuted}
                 value={query}
-                onChangeText={setQuery}
+                onChangeText={changeSearch}
                 autoCorrect={false}
                 autoCapitalize="none"
                 returnKeyType="search"
@@ -847,7 +900,7 @@ export default function BiblesScreen() {
               {query.length > 0 ? (
                 <Pressable
                   style={styles.searchClearBtn}
-                  onPress={() => setQuery('')}
+                  onPress={() => changeSearch('')}
                   accessibilityRole="button"
                   accessibilityLabel="Clear search"
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
@@ -857,122 +910,31 @@ export default function BiblesScreen() {
               ) : null}
             </View>
           </View>
-        )}
+        }
         ListEmptyComponent={<Text style={styles.emptyText}>No Bibles match your search.</Text>}
         renderItem={renderItem}
       />
-      <Modal visible={backupOpen} transparent animationType="fade" onRequestClose={() => setBackupOpen(false)}>
-        <View style={[styles.modalBackdrop, { paddingTop: Math.max(22, topModalInset) }]}>
-          <View style={styles.backupModal}>
-            <View style={styles.modalHeading}>
-              <BackupCloudSvg size={24} color={theme.primary} />
-              <Text style={styles.modalTitle}>Backup & Restore</Text>
-            </View>
-            <Text style={styles.modalHint}>Keep a copy of your highlights, messages, journal entries, and reading progress.</Text>
-            <ScrollView
-              style={styles.backupModalScroll}
-              contentContainerStyle={styles.backupModalScrollContent}
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-            >
-              {lastSavedBackupPath ? (
-                <View style={styles.savedConfirmationCard}>
-                  <Text style={styles.savedConfirmationTitle}>✓ Backup Saved Successfully</Text>
-                  <Text style={styles.savedConfirmationDetail}>
-                    <Text style={styles.savedConfirmationLabel}>Folder: </Text>
-                    Android / media / com.rinesh.selahbible / Backups / {lastSavedBackupPath.dateFolder}
-                  </Text>
-                  <Text style={styles.savedConfirmationDetail}>
-                    <Text style={styles.savedConfirmationLabel}>File: </Text>
-                    {lastSavedBackupPath.fileName}
-                  </Text>
-                </View>
-              ) : null}
-
-              <ScalePressable
-                style={[styles.backupButton, styles.exportButton]}
-                onPress={() => void handleExportBackup()}
-                disabled={backupBusy !== null}
-                accessibilityRole="button"
-                accessibilityLabel="Save Backup to Device"
-              >
-                {backupBusy === 'export' ? (
-                  <ActivityIndicator size="small" color={theme.primaryForeground} />
-                ) : (
-                  <Text style={styles.exportButtonText}>Save Backup to Device</Text>
-                )}
-              </ScalePressable>
-
-              <ScalePressable
-                style={styles.backupButton}
-                onPress={() => void handleRestoreBackup()}
-                disabled={backupBusy !== null}
-                accessibilityRole="button"
-                accessibilityLabel="Browse File from Storage"
-              >
-                {backupBusy === 'restore' ? (
-                  <ActivityIndicator size="small" color={theme.primary} />
-                ) : (
-                  <Text style={styles.restoreButtonText}>Browse File from Storage</Text>
-                )}
-              </ScalePressable>
-
-              <View style={styles.savedBackupsSection}>
-                <Text style={styles.savedBackupsHeader}>Saved Backups on Device</Text>
-                {loadingSavedBackups ? (
-                  <ActivityIndicator size="small" color={theme.primary} style={styles.savedBackupsSpinner} />
-                ) : savedBackups.length === 0 ? (
-                  <Text style={styles.noBackupsText}>No previous backups found in SelahBible folder.</Text>
-                ) : (
-                  <View style={styles.savedBackupsList}>
-                    {savedBackups.map((item) => {
-                      const isRestoring = backupBusy === `restore_${item.uri}`;
-                      return (
-                        <View key={item.uri} style={styles.savedBackupRow}>
-                          <View style={styles.savedBackupMeta}>
-                            <Text numberOfLines={1} style={styles.savedBackupFilename}>
-                              {item.fileName}
-                            </Text>
-                            <Text style={styles.savedBackupDate}>
-                              {item.dateFolder ? `Folder: ${item.dateFolder}` : 'SelahBible'}
-                            </Text>
-                          </View>
-                          <ScalePressable
-                            style={styles.savedBackupRestoreBtn}
-                            onPress={() => handleRestoreSavedItem(item)}
-                            disabled={backupBusy !== null}
-                            accessibilityRole="button"
-                            accessibilityLabel={`Restore ${item.fileName}`}
-                          >
-                            {isRestoring ? (
-                              <ActivityIndicator size="small" color={theme.primaryForeground} />
-                            ) : (
-                              <Text style={styles.savedBackupRestoreText}>Restore</Text>
-                            )}
-                          </ScalePressable>
-                        </View>
-                      );
-                    })}
-                  </View>
-                )}
-              </View>
-            </ScrollView>
-
-            <Pressable style={styles.modalClose} onPress={() => setBackupOpen(false)} accessibilityRole="button">
-              <Text style={styles.modalCloseText}>Done</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
     </View>
   );
 }
 
 function makeStyles(theme: AppTheme) {
   return StyleSheet.create({
-    screen: { flex: 1, backgroundColor: theme.background },
+    screen: {
+      flex: 1,
+      width: '100%',
+      maxWidth: 900,
+      alignSelf: 'center',
+      backgroundColor: theme.background,
+    },
     list: { flex: 1 },
-    listContent: { paddingHorizontal: 16, paddingBottom: 32 },
+    listContent: {
+      width: '100%',
+      alignSelf: 'center',
+      maxWidth: 820,
+      paddingHorizontal: 18,
+      paddingBottom: 32,
+    },
     backupPill: {
       height: 36,
       paddingHorizontal: 12,
@@ -1046,10 +1008,8 @@ function makeStyles(theme: AppTheme) {
     searchInputRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surface,
-      borderRadius: 10,
+      backgroundColor: theme.surfaceMuted,
+      borderRadius: 12,
       paddingHorizontal: 10,
       minHeight: 44,
     },
@@ -1057,7 +1017,7 @@ function makeStyles(theme: AppTheme) {
       flex: 1,
       color: theme.text,
       paddingVertical: 10,
-      paddingHorizontal: 4,
+      paddingHorizontal: 0,
       fontSize: 15,
     },
     searchClearBtn: {
@@ -1070,45 +1030,21 @@ function makeStyles(theme: AppTheme) {
       fontSize: 14,
       fontWeight: '700',
     },
-    // Section heading with optional count badge and expand/collapse all actions
-    // (compact top margin so no hollow gap sits below the search bar).
-    sectionHeading: { marginTop: 12, marginBottom: 4 },
     sectionHeadingRow: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      gap: 8,
+      gap: 10,
+      marginTop: 10,
+      minHeight: 44,
     },
-    sectionHeadingText: { color: theme.text, fontSize: 17, fontWeight: '800', flex: 1 },
-    sectionCountBadge: {
-      minWidth: 22,
-      height: 22,
-      borderRadius: 11,
-      backgroundColor: theme.primary,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 6,
+    sectionHeadingText: {
+      fontSize: 16,
+      fontWeight: '600',
+      color: theme.textMuted,
+      flex: 1,
+      includeFontPadding: false,
     },
-    sectionCountBadgeText: { color: theme.primaryForeground, fontSize: 11, fontWeight: '800' },
-    sectionActions: { flexDirection: 'row', gap: 6, flexShrink: 0 },
-    expandAllPill: {
-      borderRadius: 10,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surface,
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-    },
-    expandAllPillText: { color: theme.primary, fontSize: 12, fontWeight: '700' },
-    collapseAllPill: {
-      borderRadius: 10,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surface,
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-    },
-    collapseAllPillText: { color: theme.primary, fontSize: 12, fontWeight: '700' },
     // FIX 1 — installed language group header with its count badge and chevron.
     installedGroupHeader: {
       width: '100%',
@@ -1116,15 +1052,16 @@ function makeStyles(theme: AppTheme) {
       alignItems: 'center',
       justifyContent: 'space-between',
       paddingVertical: 10,
-      paddingHorizontal: 4,
+      paddingHorizontal: 0,
       marginTop: 8,
       marginBottom: 6,
     },
     installedGroupTitle: {
       flex: 1,
-      color: theme.primary,
-      fontSize: 15,
-      fontWeight: '800',
+      color: theme.text,
+      fontSize: 17,
+      fontWeight: '500',
+      paddingVertical: 7,
     },
     groupHeaderRight: {
       flexDirection: 'row',
@@ -1132,55 +1069,42 @@ function makeStyles(theme: AppTheme) {
       gap: 8,
       flexShrink: 0,
     },
-    installedGroupBadge: {
-      minWidth: 24,
-      height: 22,
-      borderRadius: 11,
-      paddingHorizontal: 6,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: theme.surfaceMuted,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.border,
+    installedGroupBadge: { minWidth: 26, alignItems: 'flex-end', justifyContent: 'center' },
+    installedGroupBadgeText: {
+      color: theme.textMuted,
+      fontSize: 15,
+      fontWeight: '500',
+      fontVariant: ['tabular-nums'],
     },
-    installedGroupBadgeText: { color: theme.primary, fontSize: 12, fontWeight: '800' },
-    groupChevron: { color: theme.primary, fontSize: 15, fontWeight: '700' },
     languageHeader: {
       width: '100%',
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
       paddingVertical: 10,
-      paddingHorizontal: 4,
+      paddingHorizontal: 0,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: theme.border,
     },
     languageHeaderText: {
       flex: 1,
-      color: theme.primary,
+      color: theme.text,
+      fontSize: 17,
+      fontWeight: '500',
+      paddingVertical: 7,
+    },
+    languageGroupBadge: { minWidth: 26, alignItems: 'flex-end', justifyContent: 'center' },
+    languageGroupBadgeText: {
+      color: theme.textMuted,
       fontSize: 15,
-      fontWeight: '800',
+      fontWeight: '500',
+      fontVariant: ['tabular-nums'],
     },
-    languageGroupBadge: {
-      minWidth: 24,
-      height: 22,
-      borderRadius: 11,
-      paddingHorizontal: 6,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: theme.surfaceMuted,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.border,
-    },
-    languageGroupBadgeText: { color: theme.primary, fontSize: 12, fontWeight: '800' },
     versionCard: {
-      marginTop: 10,
-      borderRadius: 12,
-      borderWidth: 1,
+      paddingVertical: 20,
+      borderBottomWidth: StyleSheet.hairlineWidth,
       borderColor: theme.border,
-      backgroundColor: theme.surface,
-      padding: 14,
-      gap: 10,
+      gap: 8,
     },
     // FIX 1 — installed card: text block left, action pills right.
     installedRow: { flexDirection: 'row', alignItems: 'center' },
@@ -1194,14 +1118,8 @@ function makeStyles(theme: AppTheme) {
       gap: 8,
       flexShrink: 0,
     },
-    activeChip: {
-      borderRadius: 999,
-      borderWidth: 1,
-      borderColor: '#16A34A',
-      paddingHorizontal: 10,
-      paddingVertical: 4,
-    },
-    activeChipText: { color: '#16A34A', fontSize: 12, fontWeight: '700' },
+    activeChip: { paddingLeft: 8 },
+    activeChipText: { color: theme.primary, fontSize: 13, fontWeight: '500' },
     versionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     versionMeta: { flex: 1, gap: 2 },
     useChip: {
@@ -1216,150 +1134,39 @@ function makeStyles(theme: AppTheme) {
     versionName: { color: theme.text, fontSize: 16, fontWeight: '600', lineHeight: 21 },
     versionSub: { color: theme.textMuted, fontSize: 13, flex: 1 },
     installedText: { color: '#16A34A', fontSize: 13, fontWeight: '700', alignSelf: 'center' },
-    deleteXButton: {
-      width: 30,
-      height: 30,
-      borderRadius: 999,
-      borderWidth: 1,
-      borderColor: theme.border,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
+    deleteXButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
     deleteXText: { color: '#DC2626', fontSize: 14, fontWeight: '700', lineHeight: 16 },
     progressRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    progressTrack: { flex: 1, height: 8, borderRadius: 4, backgroundColor: theme.surfaceMuted, overflow: 'hidden' },
+    progressTrack: {
+      flex: 1,
+      height: 8,
+      borderRadius: 4,
+      backgroundColor: theme.surfaceMuted,
+      overflow: 'hidden',
+    },
     progressFill: { height: 8, borderRadius: 4, backgroundColor: theme.primary },
-    progressLabel: { width: 44, textAlign: 'right', color: theme.textMuted, fontSize: 12, fontVariant: ['tabular-nums'] },
+    progressLabel: {
+      width: 44,
+      textAlign: 'right',
+      color: theme.textMuted,
+      fontSize: 12,
+      fontVariant: ['tabular-nums'],
+    },
     actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
-    actionButton: { flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 10, paddingVertical: 8, paddingHorizontal: 14, minHeight: 36 },
+    actionButton: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      borderRadius: 10,
+      paddingVertical: 8,
+      paddingHorizontal: 14,
+      minHeight: 36,
+    },
     buttonBusy: { opacity: 0.7 },
     downloadButton: { backgroundColor: theme.primary },
     downloadText: { color: theme.primaryForeground, fontWeight: '600', fontSize: 14 },
     switchButton: { backgroundColor: theme.surfaceMuted },
     switchText: { color: theme.primary, fontWeight: '600', fontSize: 14 },
     emptyText: { marginTop: 24, textAlign: 'center', color: theme.textMuted, fontSize: 14 },
-    modalBackdrop: { flex: 1, justifyContent: 'center', padding: 22, backgroundColor: 'rgba(0,0,0,0.48)' },
-    backupModal: {
-      borderRadius: 18,
-      padding: 18,
-      gap: 10,
-      backgroundColor: theme.surface,
-      maxHeight: '86%',
-    },
-    modalHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9 },
-    modalTitle: { color: theme.text, fontSize: 18, fontWeight: '800' },
-    modalHint: { color: theme.textMuted, fontSize: 13, lineHeight: 18, textAlign: 'center', marginBottom: 2 },
-    backupModalScroll: {
-      flexGrow: 0,
-      maxHeight: 380,
-    },
-    backupModalScrollContent: {
-      gap: 10,
-      paddingBottom: 4,
-    },
-    savedConfirmationCard: {
-      borderRadius: 12,
-      padding: 12,
-      borderWidth: 1,
-      borderColor: '#10B981',
-      backgroundColor: theme.isDark ? 'rgba(16, 185, 129, 0.16)' : '#ECFDF5',
-      gap: 3,
-      marginBottom: 2,
-    },
-    savedConfirmationTitle: {
-      color: '#059669',
-      fontSize: 13.5,
-      fontWeight: '800',
-      marginBottom: 2,
-    },
-    savedConfirmationDetail: {
-      color: theme.text,
-      fontSize: 12,
-      lineHeight: 17,
-    },
-    savedConfirmationLabel: {
-      fontWeight: '700',
-      color: theme.textMuted,
-    },
-    backupButton: {
-      minHeight: 44,
-      borderRadius: 10,
-      borderWidth: 1,
-      borderColor: theme.border,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 14,
-      paddingVertical: 10,
-    },
-    exportButton: { backgroundColor: theme.primary, borderColor: 'transparent' },
-    exportButtonText: { color: theme.primaryForeground, fontWeight: '700', fontSize: 14 },
-    restoreButtonText: { color: theme.primary, fontWeight: '700', fontSize: 14 },
-    savedBackupsSection: {
-      marginTop: 6,
-      paddingTop: 10,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: theme.border,
-      gap: 8,
-    },
-    savedBackupsHeader: {
-      color: theme.text,
-      fontSize: 13,
-      fontWeight: '700',
-    },
-    savedBackupsSpinner: {
-      marginVertical: 10,
-    },
-    noBackupsText: {
-      color: theme.textMuted,
-      fontSize: 12,
-      fontStyle: 'italic',
-      textAlign: 'center',
-      paddingVertical: 6,
-    },
-    savedBackupsList: {
-      gap: 8,
-    },
-    savedBackupRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      backgroundColor: theme.surfaceMuted,
-      borderRadius: 10,
-      paddingVertical: 8,
-      paddingHorizontal: 12,
-      borderWidth: 1,
-      borderColor: theme.border,
-    },
-    savedBackupMeta: {
-      flex: 1,
-      marginRight: 10,
-      gap: 2,
-    },
-    savedBackupFilename: {
-      color: theme.text,
-      fontSize: 12,
-      fontWeight: '700',
-    },
-    savedBackupDate: {
-      color: theme.textMuted,
-      fontSize: 11,
-      fontWeight: '500',
-    },
-    savedBackupRestoreBtn: {
-      backgroundColor: theme.primary,
-      paddingHorizontal: 12,
-      paddingVertical: 6,
-      borderRadius: 8,
-      minWidth: 64,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    savedBackupRestoreText: {
-      color: theme.primaryForeground,
-      fontSize: 12,
-      fontWeight: '700',
-    },
-    modalClose: { alignSelf: 'center', paddingHorizontal: 18, paddingVertical: 6 },
-    modalCloseText: { color: theme.textMuted, fontWeight: '700', fontSize: 14 },
   });
 }

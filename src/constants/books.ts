@@ -392,7 +392,7 @@ export function isUsfmLikeBookName(name: string): boolean {
  * `writingDirection: 'rtl'`).
  */
 export function isRtlScriptLanguage(input: string | undefined | null): boolean {
-  return /hebrew|עברית|aramaic|syriac/i.test((input ?? '').trim());
+  return /hebrew|עברית|aramaic|syriac|\burdu\b|اردو|arabic|العربية|persian|فارسی|pashto|پښتو/i.test((input ?? '').trim());
 }
 
 /**
@@ -412,7 +412,7 @@ export function isRtlVersionMeta(
   if (!version) return false;
   const id = (version.id ?? '').trim().toLowerCase();
   if (
-    id.startsWith('heb_') ||
+    /^(urd|ara|arb|fas|pes|pus)_/.test(id) ||
     id.startsWith('hbo_') ||
     id.startsWith('heb') ||
     id.includes('wlc') ||
@@ -422,7 +422,7 @@ export function isRtlVersionMeta(
     return true;
   }
   const code = (version.languageCode ?? '').trim().toLowerCase();
-  if (code === 'heb' || code === 'hbo') return true;
+  if (['heb','hbo','urd','ara','arb','fas','pes','pus'].includes(code)) return true;
   return isRtlScriptLanguage(version.language ?? '');
 }
 

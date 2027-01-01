@@ -1,3 +1,4 @@
+import Overlay from './Overlay';
 /**
  * Premium calendar modal with an interactive year selector.
  *
@@ -11,7 +12,6 @@
 
 import { useCallback, useMemo, useState } from 'react';
 import {
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -70,19 +70,9 @@ export default function PremiumCalendarModal({
   markedDates = [],
   title,
 }: PremiumCalendarModalProps) {
-  return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      {visible ? (
-        <CalendarSheet
-          selectedDate={selectedDate}
-          onSelectDate={onSelectDate}
-          onClose={onClose}
-          markedDates={markedDates}
-          title={title}
-        />
-      ) : null}
-    </Modal>
-  );
+  return <Overlay panel visible={visible} onClose={onClose}>
+  <CalendarSheet selectedDate={selectedDate} onSelectDate={onSelectDate} onClose={onClose} markedDates={markedDates} title={title}/>
+  </Overlay>
 }
 
 /**

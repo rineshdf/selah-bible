@@ -1,17 +1,15 @@
 import * as SQLite from 'expo-sqlite';
 
 /**
- * Shared SQLite module. The file name is fixed by the blueprint (claude.md):
- * `user_journal.db`. `openDatabaseSync` creates the file on first open, and
- * all helpers run synchronously via `runSync` / `getAllSync` / `getFirstSync`
- * (SDK 58 API — verified against the expo-sqlite docs).
+ * Shared SQLite store. Small edits use synchronous transactions.
+ * History reads run asynchronously so the panel can open immediately.
  *
  * Call `initDatabase()` once from the root layout before using any helper;
  * it is idempotent and keyed on `PRAGMA user_version`.
  */
 export const db = SQLite.openDatabaseSync('user_journal.db');
 
-const DATABASE_VERSION = 5;
+const DATABASE_VERSION = 6;
 
 /** Version id under which installed progress rows were tracked before v4. */
 export const DEFAULT_PROGRESS_VERSION = 'TAMIL_BSI';
@@ -101,7 +99,14 @@ export interface PrayerPointRow {
 }
 export type PrayerPointInput = Omit<
   PrayerPointRow,
-  'id' | 'is_answered' | 'answered_at' | 'verse_ref' | 'verse_text' | 'verse_note' | 'verse_version_id' | 'color'
+  | 'id'
+  | 'is_answered'
+  | 'answered_at'
+  | 'verse_ref'
+  | 'verse_text'
+  | 'verse_note'
+  | 'verse_version_id'
+  | 'color'
 > & {
   is_answered?: number;
   verse_ref?: string | null;
@@ -135,7 +140,14 @@ export interface DailyEntryRow {
 }
 export type DailyEntryInput = Omit<
   DailyEntryRow,
-  'id' | 'serial_no' | 'created_at' | 'highlight_color' | 'verse_ref' | 'verse_text' | 'verse_note' | 'verse_version_id'
+  | 'id'
+  | 'serial_no'
+  | 'created_at'
+  | 'highlight_color'
+  | 'verse_ref'
+  | 'verse_text'
+  | 'verse_note'
+  | 'verse_version_id'
 > & {
   serial_no?: number;
   highlight_color?: string | null;
@@ -365,6 +377,15 @@ export function initDatabase(): void {
   if (versionRow && versionRow.user_version >= DATABASE_VERSION) {
     return;
   }
+  // v5 stamped partial rows as complete at startup. Repair only those synthetic
+  // date-only markers where no version has a genuine completed chapter.
+  db.execSync(`DELETE FROM reading_progress AS p
+    WHERE p.read_at = p.read_date AND EXISTS (
+      SELECT 1 FROM reading_progress_v2 v WHERE v.book_id=p.book_id AND v.chapter=p.chapter
+      AND v.is_read=0 AND v.read_verses IS NOT NULL AND v.total_verses>0
+      AND json_valid(v.read_verses) AND json_array_length(v.read_verses)<v.total_verses)
+    AND NOT EXISTS (SELECT 1 FROM reading_progress_v2 v WHERE v.book_id=p.book_id
+      AND v.chapter=p.chapter AND (v.is_read=1 OR v.read_verses IS NULL));`);
   db.runSync(`PRAGMA user_version = ${DATABASE_VERSION};`);
 }
 
@@ -419,9 +440,7 @@ function ensureColumn(table: string, column: string, definition: string): void {
  * rows stay untouched.
  */
 function migrateReadingProgressToVersioned(): void {
-  const existing = db.getFirstSync<{ n: number }>(
-    'SELECT COUNT(*) AS n FROM reading_progress_v2;',
-  );
+  const existing = db.getFirstSync<{ n: number }>('SELECT COUNT(*) AS n FROM reading_progress_v2;');
   if (!existing || existing.n > 0) return;
   db.runSync(
     `INSERT OR IGNORE INTO reading_progress_v2 (version_id, book_id, chapter, read_date)
@@ -438,7 +457,7 @@ function migrateCanonicalReadingProgress(): void {
     db.runSync(`
       INSERT OR IGNORE INTO reading_progress (book_id, chapter, read_date, is_read, read_at)
       SELECT book_id, chapter, read_date, 1, read_date FROM reading_progress_v2
-      WHERE is_read = 1 OR (total_verses > 0 AND total_verses IS NOT NULL AND length(read_verses) > 2);
+      WHERE is_read = 1 OR (read_verses IS NULL AND read_date IS NOT NULL);
     `);
   } catch {
     // Table may be empty or unmigrated; non-fatal
@@ -473,25 +492,50 @@ export function getHighlight(id: number): HighlightRow | null {
 }
 
 /** Every highlight within one chapter (any translation), ordered for reading. */
-export function getHighlightsForPassage(versionId: number, bookId: number, chapter: number): HighlightRow[] {
+export function getHighlightsForPassage(
+  versionId: number,
+  bookId: number,
+  chapter: number,
+): HighlightRow[] {
   return db.getAllSync<HighlightRow>(
     'SELECT * FROM highlights WHERE version_id = ? AND book_id = ? AND chapter = ? ORDER BY verse, id;',
     [versionId, bookId, chapter],
   );
 }
 
+// One tap is one atomic edit, including multi-verse selections. Reapplying
+// the same color keeps the original saved date and row ID.
+export function editHighlights(
+  passage: Omit<HighlightInput, 'verse' | 'verse_text' | 'color_hex'>,
+  selection: readonly { verse: number; text: string }[],
+  color: string | null,
+): HighlightRow[] {
+  const read = () => getHighlightsForPassage(passage.version_id, passage.book_id, passage.chapter);
+  db.withTransactionSync(() => {
+    const pending = new Map(selection.map(({ verse, text }) => [verse, text]));
+    const selected = new Set(pending.keys());
+    for (const row of read()) {
+      if (!selected.has(row.verse)) continue;
+      if (color === null) deleteHighlight(row.id);
+      else if (color !== row.color_hex) updateHighlightColor(row.id, color);
+      pending.delete(row.verse);
+    }
+    if (color !== null) {
+      for (const [verse, text] of pending) {
+        addHighlight({ ...passage, verse, verse_text: text, color_hex: color });
+      }
+    }
+  });
+  return read();
+}
+
 /** Recent-first historyfeed of everything the user highlighted. */
 export function getAllHighlights(): HighlightRow[] {
-  return db.getAllSync<HighlightRow>(
-    'SELECT * FROM highlights ORDER BY created_date DESC, id DESC;',
-  );
+  return db.getAllSync<HighlightRow>('SELECT * FROM highlights ORDER BY created_date DESC, id DESC;');
 }
 
 export function updateHighlightColor(id: number, colorHex: string): void {
-  db.runSync(
-    'UPDATE highlights SET color_hex = ? WHERE id = ?;',
-    [colorHex, id],
-  );
+  db.runSync('UPDATE highlights SET color_hex = ? WHERE id = ?;', [colorHex, id]);
 }
 
 export function deleteHighlight(id: number): void {
@@ -664,10 +708,9 @@ export function upsertDailyDevotion(input: DailyDevotionInput): void {
 }
 
 export function getDailyDevotion(entryDate: string): DailyDevotionRow | null {
-  return db.getFirstSync<DailyDevotionRow>(
-    'SELECT * FROM daily_devotions WHERE entry_date = ?;',
-    [entryDate],
-  );
+  return db.getFirstSync<DailyDevotionRow>('SELECT * FROM daily_devotions WHERE entry_date = ?;', [
+    entryDate,
+  ]);
 }
 
 /** Partial update of the legacy devotion row columns (creates the row lazily). */
@@ -719,20 +762,20 @@ export function updateDailyDevotionFields(
 }
 
 export function getAllDailyDevotions(): DailyDevotionRow[] {
-  return db.getAllSync<DailyDevotionRow>(
-    'SELECT * FROM daily_devotions ORDER BY entry_date DESC;',
-  );
+  return db.getAllSync<DailyDevotionRow>('SELECT * FROM daily_devotions ORDER BY entry_date DESC;');
 }
 
 /** Every date that contains saved Daily Walk content, newest first. */
 export function getSavedDailyWalkDates(): string[] {
-  return db.getAllSync<{ entry_date: string }>(
-    `SELECT entry_date FROM daily_devotions
+  return db
+    .getAllSync<{ entry_date: string }>(
+      `SELECT entry_date FROM daily_devotions
      UNION SELECT entry_date FROM daily_entries
      UNION SELECT entry_date FROM daily_verses
      UNION SELECT entry_date FROM prayer_points
      ORDER BY entry_date DESC;`,
-  ).map((row) => row.entry_date);
+    )
+    .map((row) => row.entry_date);
 }
 
 // ---------------------------------------------------------------------------
@@ -795,22 +838,23 @@ export function getPrayerPoint(id: number): PrayerPointRow | null {
 }
 
 export function getPrayerPointsForDate(entryDate: string): PrayerPointRow[] {
-  return db.getAllSync<PrayerPointRow>(
-    'SELECT * FROM prayer_points WHERE entry_date = ? ORDER BY id;',
-    [entryDate],
-  );
+  return db.getAllSync<PrayerPointRow>('SELECT * FROM prayer_points WHERE entry_date = ? ORDER BY id;', [
+    entryDate,
+  ]);
 }
 
 export function getAllPrayerPoints(): PrayerPointRow[] {
-  return db.getAllSync<PrayerPointRow>(
-    'SELECT * FROM prayer_points ORDER BY entry_date DESC, id DESC;',
-  );
+  return db.getAllSync<PrayerPointRow>('SELECT * FROM prayer_points ORDER BY entry_date DESC, id DESC;');
 }
 
-export function setPrayerPointAnswered(id: number, isAnswered: boolean, answeredDate?: string | null): void {
+export function setPrayerPointAnswered(
+  id: number,
+  isAnswered: boolean,
+  answeredDate?: string | null,
+): void {
   // `answered_at` mirrors `answered_date` so Rewind status pills always have a
   // full 'YYYY-MM-DD' timeline; both clear together when toggled unanswered.
-  const stamp = isAnswered ? answeredDate ?? isoDate() : null;
+  const stamp = isAnswered ? (answeredDate ?? isoDate()) : null;
   db.runSync(
     'UPDATE prayer_points SET is_answered = ?, answered_date = ?, answered_at = ? WHERE id = ?;',
     [isAnswered ? 1 : 0, stamp, stamp, id],
@@ -891,10 +935,11 @@ export function unmarkChapterRead(
   chapter: number,
   versionId: string = DEFAULT_PROGRESS_VERSION,
 ): void {
-  db.runSync(
-    'DELETE FROM reading_progress_v2 WHERE version_id = ? AND book_id = ? AND chapter = ?;',
-    [versionId, bookId, chapter],
-  );
+  db.runSync('DELETE FROM reading_progress_v2 WHERE version_id = ? AND book_id = ? AND chapter = ?;', [
+    versionId,
+    bookId,
+    chapter,
+  ]);
   indexRemove(bookId, chapter);
   notifyProgressUpdated();
 }
@@ -950,13 +995,11 @@ const readChapterIndex = new Map<number, Set<number>>();
  * (Re)build the in-memory index from the database for one version.
  * Call once when a version starts being tracked.
  */
-export function rebuildReadChapterIndex(
-  versionId: string = DEFAULT_PROGRESS_VERSION,
-): void {
+export function rebuildReadChapterIndex(versionId: string = DEFAULT_PROGRESS_VERSION): void {
   readChapterIndex.clear();
   const rows = db.getAllSync<{ book_id: number; chapter: number }>(
     `SELECT DISTINCT book_id, chapter FROM reading_progress_v2
-     WHERE version_id = ? AND (is_read = 1 OR read_date IS NOT NULL)
+     WHERE version_id = ? AND (is_read = 1 OR (read_verses IS NULL AND read_date IS NOT NULL))
      UNION
      SELECT book_id, chapter FROM reading_progress WHERE is_read = 1 OR read_date IS NOT NULL;`,
     [versionId],
@@ -991,18 +1034,16 @@ function parseReadVerses(raw: string | null): number[] {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed
-      .filter((value): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 1)
+      .filter(
+        (value): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 1,
+      )
       .sort((a, b) => a - b);
   } catch {
     return [];
   }
 }
 
-function readVersesRow(
-  versionId: string,
-  bookId: number,
-  chapter: number,
-): ReadingProgressV2Row | null {
+function readVersesRow(versionId: string, bookId: number, chapter: number): ReadingProgressV2Row | null {
   return db.getFirstSync<ReadingProgressV2Row>(
     `SELECT version_id, book_id, chapter, read_date, read_verses, total_verses, is_read
      FROM reading_progress_v2 WHERE version_id = ? AND book_id = ? AND chapter = ?;`,
@@ -1036,7 +1077,7 @@ export async function getChapterReadState(
   const row = readVersesRow(versionId, bookId, chapter);
   const v2Verses = parseReadVerses(row?.read_verses ?? null);
   const mergedVerses = [...new Set([...canonicalVerses, ...v2Verses])].sort((a, b) => a - b);
-  const total = Math.max(row?.total_verses ?? 0, mergedVerses.length);
+  const total = row?.total_verses ?? 0;
 
   const isChapterRead =
     (canonical && (canonical.is_read === 1 || Boolean(canonical.read_date))) ||
@@ -1066,9 +1107,16 @@ function writeChapterReadState(
   const now = isoTimestamp();
   const date = isoDate();
 
-  // 1. Update version-specific reading_progress_v2
-  db.runSync(
-    `INSERT INTO reading_progress_v2 (version_id, book_id, chapter, read_date, read_verses, total_verses, is_read)
+  db.withTransactionSync(() => {
+    // One canonical reading state across translations. Supersede stale snapshots.
+    db.runSync('DELETE FROM reading_progress_v2 WHERE book_id=? AND chapter=? AND version_id<>?', [
+      bookId,
+      chapter,
+      versionId,
+    ]);
+    // 1. Update version-specific reading_progress_v2
+    db.runSync(
+      `INSERT INTO reading_progress_v2 (version_id, book_id, chapter, read_date, read_verses, total_verses, is_read)
      VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (version_id, book_id, chapter) DO UPDATE SET
        read_date = excluded.read_date,
@@ -1078,37 +1126,37 @@ function writeChapterReadState(
          ELSE MAX(reading_progress_v2.total_verses, excluded.total_verses)
        END,
        is_read = excluded.is_read;`,
-    [versionId, bookId, chapter, date, JSON.stringify(readVerses), total, isRead],
-  );
+      [versionId, bookId, chapter, date, JSON.stringify(readVerses), total, isRead],
+    );
 
-  // 2. Update canonical verse_read_progress
-  db.runSync('DELETE FROM verse_read_progress WHERE book_id = ? AND chapter = ?;', [bookId, chapter]);
-  for (const v of readVerses) {
-    db.runSync(
-      `INSERT INTO verse_read_progress (book_id, chapter, verse, read_at)
+    // 2. Update canonical verse_read_progress
+    db.runSync('DELETE FROM verse_read_progress WHERE book_id = ? AND chapter = ?;', [bookId, chapter]);
+    for (const v of isRead ? [] : readVerses) {
+      db.runSync(
+        `INSERT INTO verse_read_progress (book_id, chapter, verse, read_at)
        VALUES (?, ?, ?, ?)
        ON CONFLICT (book_id, chapter, verse) DO UPDATE SET read_at = excluded.read_at;`,
-      [bookId, chapter, v, now],
-    );
-  }
+        [bookId, chapter, v, now],
+      );
+    }
 
-  // 3. Update canonical reading_progress
-  if (isRead === 1) {
-    db.runSync(
-      `INSERT INTO reading_progress (book_id, chapter, read_date, is_read, read_at)
+    // 3. Update canonical reading_progress
+    if (isRead === 1) {
+      db.runSync(
+        `INSERT INTO reading_progress (book_id, chapter, read_date, is_read, read_at)
        VALUES (?, ?, ?, 1, ?)
        ON CONFLICT (book_id, chapter) DO UPDATE SET
          read_date = excluded.read_date,
          is_read = 1,
          read_at = excluded.read_at;`,
-      [bookId, chapter, date, now],
-    );
-    indexAdd(bookId, chapter);
-  } else {
-    db.runSync('DELETE FROM reading_progress WHERE book_id = ? AND chapter = ?;', [bookId, chapter]);
-    indexRemove(bookId, chapter);
-  }
-
+        [bookId, chapter, date, now],
+      );
+    } else {
+      db.runSync('DELETE FROM reading_progress WHERE book_id = ? AND chapter = ?;', [bookId, chapter]);
+    }
+  });
+  if (isRead) indexAdd(bookId, chapter);
+  else indexRemove(bookId, chapter);
   notifyProgressUpdated();
 }
 
@@ -1124,9 +1172,7 @@ export async function markVersesRead(
   verseNumbers: number[],
   totalVersesInChapter: number,
 ): Promise<void> {
-  const valid = [...new Set(verseNumbers)].filter(
-    (verse) => Number.isInteger(verse) && verse >= 1,
-  );
+  const valid = [...new Set(verseNumbers)].filter((verse) => Number.isInteger(verse) && verse >= 1);
   if (valid.length === 0) return;
   const existing = parseReadVerses(readVersesRow(versionId, bookId, chapter)?.read_verses ?? null);
   const canonicalVerseRows = db.getAllSync<{ verse: number }>(
@@ -1146,44 +1192,47 @@ export async function unmarkVersesRead(
   bookId: number,
   chapter: number,
   verseNumbers: number[],
+  chapterVerses?: number[],
 ): Promise<void> {
-  const existing = parseReadVerses(readVersesRow(versionId, bookId, chapter)?.read_verses ?? null);
-  const canonicalVerseRows = db.getAllSync<{ verse: number }>(
-    'SELECT verse FROM verse_read_progress WHERE book_id = ? AND chapter = ?;',
-    [bookId, chapter],
-  );
-  const canonicalVerses = canonicalVerseRows.map((r) => r.verse);
-  const allExisting = [...new Set([...existing, ...canonicalVerses])];
-
-  if (allExisting.length === 0 && verseNumbers.length === 0) return;
-  const remove = new Set(verseNumbers.filter(Number.isInteger));
-  const remaining = allExisting.filter((verse) => !remove.has(verse));
-
-  if (remaining.length === 0) {
-    db.runSync(
-      'DELETE FROM reading_progress_v2 WHERE book_id = ? AND chapter = ?;',
-      [bookId, chapter],
-    );
-    db.runSync(
-      'DELETE FROM reading_progress WHERE book_id = ? AND chapter = ?;',
-      [bookId, chapter],
-    );
-    db.runSync(
-      'DELETE FROM verse_read_progress WHERE book_id = ? AND chapter = ?;',
-      [bookId, chapter],
-    );
-    indexRemove(bookId, chapter);
-    notifyProgressUpdated();
+  const state = await getChapterReadState(versionId, bookId, chapter);
+  const available = state.isChapterRead && chapterVerses ? chapterVerses : state.readVerses;
+  const remove = new Set(verseNumbers);
+  const remaining = available.filter((verse) => !remove.has(verse));
+  if (!remaining.length) {
+    setChaptersRead(versionId, bookId, [chapter], false);
     return;
   }
-  const row = readVersesRow(versionId, bookId, chapter);
-  writeChapterReadState(
-    versionId,
-    bookId,
-    chapter,
-    remaining,
-    row?.total_verses ?? remaining[remaining.length - 1],
-  );
+  const total = chapterVerses?.length ?? readVersesRow(versionId, bookId, chapter)?.total_verses;
+  writeChapterReadState(versionId, bookId, chapter, remaining, total || Math.max(...available));
+}
+
+/** A book takes one transaction and one UI notification, even for 150 Psalms. */
+export function setChaptersRead(
+  versionId: string,
+  bookId: number,
+  chapters: number[],
+  read: boolean,
+  date = isoDate(),
+) {
+  const now = isoTimestamp();
+  db.withTransactionSync(() => {
+    for (const chapter of chapters) {
+      db.runSync('DELETE FROM reading_progress_v2 WHERE book_id=? AND chapter=?', [bookId, chapter]);
+      db.runSync('DELETE FROM verse_read_progress WHERE book_id=? AND chapter=?', [bookId, chapter]);
+      if (read) {
+        db.runSync(
+          'INSERT OR REPLACE INTO reading_progress (book_id,chapter,read_date,is_read,read_at) VALUES(?,?,?,1,?)',
+          [bookId, chapter, date, now],
+        );
+        db.runSync(
+          'INSERT INTO reading_progress_v2 (version_id,book_id,chapter,read_date,is_read) VALUES(?,?,?,?,1)',
+          [versionId, bookId, chapter, date],
+        );
+      } else db.runSync('DELETE FROM reading_progress WHERE book_id=? AND chapter=?', [bookId, chapter]);
+    }
+  });
+  for (const chapter of chapters) (read ? indexAdd : indexRemove)(bookId, chapter);
+  notifyProgressUpdated();
 }
 
 /**
@@ -1197,28 +1246,9 @@ export async function toggleChapterRead(
   chapter: number,
   totalVersesInChapter: number,
 ): Promise<boolean> {
-  const { isChapterRead, readVerses } = await getChapterReadState(versionId, bookId, chapter);
-  const total = Math.max(Number.isFinite(totalVersesInChapter) ? totalVersesInChapter : 0, readVerses.length);
-  if (isChapterRead || (total > 0 && readVerses.length >= total)) {
-    db.runSync(
-      'DELETE FROM reading_progress_v2 WHERE book_id = ? AND chapter = ?;',
-      [bookId, chapter],
-    );
-    db.runSync(
-      'DELETE FROM reading_progress WHERE book_id = ? AND chapter = ?;',
-      [bookId, chapter],
-    );
-    db.runSync(
-      'DELETE FROM verse_read_progress WHERE book_id = ? AND chapter = ?;',
-      [bookId, chapter],
-    );
-    indexRemove(bookId, chapter);
-    notifyProgressUpdated();
-    return false;
-  }
-  const all = Array.from({ length: Math.max(total, 1) }, (_, index) => index + 1);
-  writeChapterReadState(versionId, bookId, chapter, all, all.length);
-  return true;
+  const { isChapterRead } = await getChapterReadState(versionId, bookId, chapter);
+  setChaptersRead(versionId, bookId, [chapter], !isChapterRead);
+  return !isChapterRead;
 }
 
 /**
@@ -1288,7 +1318,7 @@ export async function getVersionProgressSummary(
       delete book.partialTotalVerseCounts[row.chapter];
     } else if (readVerses.length > 0 && !book.readChapters.includes(row.chapter)) {
       const current = book.partialVerseCounts[row.chapter] ?? 0;
-      if (readVerses.length > current) {
+      if (readVerses.length >= current && total > 0) {
         book.partialVerseCounts[row.chapter] = readVerses.length;
         book.partialTotalVerseCounts[row.chapter] = total;
       }
@@ -1424,4 +1454,23 @@ export function updateDailyVerseNote(id: number, note: string): void {
 
 export function deleteDailyVerse(id: number): void {
   db.runSync('DELETE FROM daily_verses WHERE id = ?;', [id]);
+}
+
+// Read each table once per archive visit, independent of how many dates match.
+export async function journalHistory() {
+  async function byDate<T extends { entry_date: string }>(query: string) {
+    const grouped = new Map<string, T[]>();
+    for (const row of await db.getAllAsync<T>(query)) {
+      const list = grouped.get(row.entry_date) ?? [];
+      list.push(row);
+      grouped.set(row.entry_date, list);
+    }
+    return grouped;
+  }
+  const [entries, verses, points] = await Promise.all([
+    byDate<DailyEntryRow>('SELECT * FROM daily_entries ORDER BY section, serial_no, id'),
+    byDate<DailyVerseRow>('SELECT * FROM daily_verses ORDER BY section, id'),
+    byDate<PrayerPointRow>('SELECT * FROM prayer_points ORDER BY id'),
+  ]);
+  return { entries, verses, points };
 }

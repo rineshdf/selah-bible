@@ -20,7 +20,6 @@ import {
   fuzzyMatchScore,
   languageDisplayLabel,
   loadCachedOnlineCatalog,
-  markVersionFailed,
   clearFailedVersion,
   POPULAR_BIBLE_VERSIONS,
   TAMIL_BSI_DOWNLOAD_URL,
@@ -179,16 +178,72 @@ const USFM_BY_BOOK_ID: Record<number, string> = Object.fromEntries(
  * grid: Matthew is ALWAYS book 40 and Hebrews is ALWAYS book 58.
  */
 export const USFM_TO_BOOK_ID: Readonly<Record<string, number>> = Object.freeze({
-  GEN: 1, EXO: 2, LEV: 3, NUM: 4, DEU: 5, JOS: 6, JDG: 7, RUT: 8,
-  '1SA': 9, '2SA': 10, '1KI': 11, '2KI': 12, '1CH': 13, '2CH': 14,
-  EZR: 15, NEH: 16, EST: 17, JOB: 18, PSA: 19, PRO: 20, ECC: 21, SNG: 22,
-  ISA: 23, JER: 24, LAM: 25, EZK: 26, DAN: 27, HOS: 28, JOL: 29, AMO: 30,
-  OBA: 31, JON: 32, MIC: 33, NAM: 34, HAB: 35, ZEP: 36, HAG: 37, ZEC: 38,
-  MAL: 39, MAT: 40, MRK: 41, LUK: 42, JHN: 43, ACT: 44, ROM: 45,
-  '1CO': 46, '2CO': 47, GAL: 48, EPH: 49, PHP: 50, COL: 51,
-  '1TH': 52, '2TH': 53, '1TI': 54, '2TI': 55, TIT: 56, PHM: 57,
-  HEB: 58, JAS: 59, '1PE': 60, '2PE': 61, '1JN': 62, '2JN': 63,
-  '3JN': 64, JUD: 65, REV: 66,
+  GEN: 1,
+  EXO: 2,
+  LEV: 3,
+  NUM: 4,
+  DEU: 5,
+  JOS: 6,
+  JDG: 7,
+  RUT: 8,
+  '1SA': 9,
+  '2SA': 10,
+  '1KI': 11,
+  '2KI': 12,
+  '1CH': 13,
+  '2CH': 14,
+  EZR: 15,
+  NEH: 16,
+  EST: 17,
+  JOB: 18,
+  PSA: 19,
+  PRO: 20,
+  ECC: 21,
+  SNG: 22,
+  ISA: 23,
+  JER: 24,
+  LAM: 25,
+  EZK: 26,
+  DAN: 27,
+  HOS: 28,
+  JOL: 29,
+  AMO: 30,
+  OBA: 31,
+  JON: 32,
+  MIC: 33,
+  NAM: 34,
+  HAB: 35,
+  ZEP: 36,
+  HAG: 37,
+  ZEC: 38,
+  MAL: 39,
+  MAT: 40,
+  MRK: 41,
+  LUK: 42,
+  JHN: 43,
+  ACT: 44,
+  ROM: 45,
+  '1CO': 46,
+  '2CO': 47,
+  GAL: 48,
+  EPH: 49,
+  PHP: 50,
+  COL: 51,
+  '1TH': 52,
+  '2TH': 53,
+  '1TI': 54,
+  '2TI': 55,
+  TIT: 56,
+  PHM: 57,
+  HEB: 58,
+  JAS: 59,
+  '1PE': 60,
+  '2PE': 61,
+  '1JN': 62,
+  '2JN': 63,
+  '3JN': 64,
+  JUD: 65,
+  REV: 66,
 });
 
 const ACTIVE_VERSION_KEY = 'bible.activeVersionId';
@@ -233,30 +288,135 @@ interface KnownVersionMeta {
  * curated catalog and the cached online catalog are unavailable.
  */
 const KNOWN_RAW_VERSION_IDS: Record<string, KnownVersionMeta> = {
-  'eng_kjv': { name: 'King James Version', shortName: 'KJV', languageName: 'English', languageCode: 'eng' },
-  'eng_bbe': { name: 'Bible in Basic English', shortName: 'BBE', languageName: 'English', languageCode: 'eng' },
-  'eng_web': { name: 'World English Bible', shortName: 'WEB', languageName: 'English', languageCode: 'eng' },
-  'ENGWEBP': { name: 'World English Bible Protestant', shortName: 'WEBP', languageName: 'English', languageCode: 'eng' },
-  'tam_irv': { name: 'Tamil Indian Revised Version Bible', shortName: 'Tamil IRV', languageName: 'Tamil', languageCode: 'tam' },
-  'hin_irv': { name: 'Hindi Indian Revised Version Bible', shortName: 'Hindi IRV', languageName: 'Hindi', languageCode: 'hin' },
-  'HINIRV': { name: 'Hindi Indian Revised Version Bible', shortName: 'Hindi IRV', languageName: 'Hindi', languageCode: 'hin' },
-  'mal_irv': { name: 'Malayalam Indian Revised Version Bible', shortName: 'Malayalam IRV', languageName: 'Malayalam', languageCode: 'mal' },
-  'tel_irv': { name: 'Telugu Indian Revised Version Bible', shortName: 'Telugu IRV', languageName: 'Telugu', languageCode: 'tel' },
-  'kan_irv': { name: 'Kannada Indian Revised Version Bible', shortName: 'Kannada IRV', languageName: 'Kannada', languageCode: 'kan' },
-  'spa_pdt': { name: 'Palabra de Dios para Todos', shortName: 'PDT', languageName: 'Spanish', languageCode: 'spa' },
-  'spa_rvr': { name: 'Reina Valera 1909', shortName: 'RVR', languageName: 'Spanish', languageCode: 'spa' },
-  'spa_rvr1960': { name: 'Reina Valera 1960', shortName: 'RVR1960', languageName: 'Spanish', languageCode: 'spa' },
-  'spa_rvg': { name: 'Reina Valera Godoy', shortName: 'RVG', languageName: 'Spanish', languageCode: 'spa' },
-  'heb_mas': { name: 'Masoretic Hebrew Text', shortName: 'MAS', languageName: 'Hebrew', languageCode: 'heb' },
-  'heb_wlc': { name: 'Hebrew Westminster Leningrad Codex', shortName: 'WLC', languageName: 'Hebrew', languageCode: 'heb' },
-  'grc_gtr': { name: 'Greek New Testament — Textus Receptus', shortName: 'GTR', languageName: 'Greek', languageCode: 'grc' },
-  'eng_asv': { name: 'American Standard Version', shortName: 'ASV', languageName: 'English', languageCode: 'eng' },
-  'eng_bsb': { name: 'Berean Study Bible', shortName: 'BSB', languageName: 'English', languageCode: 'eng' },
-  'PDT': { name: 'Palabra de Dios para Todos', shortName: 'PDT', languageName: 'Spanish', languageCode: 'spa' },
-  'RVR': { name: 'Reina Valera 1909', shortName: 'RVR', languageName: 'Spanish', languageCode: 'spa' },
-  'MAS': { name: 'Masoretic Hebrew Text', shortName: 'MAS', languageName: 'Hebrew', languageCode: 'heb' },
-  'kjt_luk': { name: 'The Book of Luke in Karen Pwo Phrae', shortName: 'Karen Pwo Phrae Luke', languageName: 'Phrae Pwo Karen', languageCode: 'kjt' },
-  'kjt_ea': { name: 'Tun (Karen Pwo Phrae)', shortName: 'KPP', languageName: 'Phrae Pwo Karen', languageCode: 'kjt' },
+  eng_kjv: {
+    name: 'King James Version',
+    shortName: 'KJV',
+    languageName: 'English',
+    languageCode: 'eng',
+  },
+  eng_bbe: {
+    name: 'Bible in Basic English',
+    shortName: 'BBE',
+    languageName: 'English',
+    languageCode: 'eng',
+  },
+  eng_web: {
+    name: 'World English Bible',
+    shortName: 'WEB',
+    languageName: 'English',
+    languageCode: 'eng',
+  },
+  ENGWEBP: {
+    name: 'World English Bible Protestant',
+    shortName: 'WEBP',
+    languageName: 'English',
+    languageCode: 'eng',
+  },
+  tam_irv: {
+    name: 'Tamil Indian Revised Version Bible',
+    shortName: 'Tamil IRV',
+    languageName: 'Tamil',
+    languageCode: 'tam',
+  },
+  hin_irv: {
+    name: 'Hindi Indian Revised Version Bible',
+    shortName: 'Hindi IRV',
+    languageName: 'Hindi',
+    languageCode: 'hin',
+  },
+  HINIRV: {
+    name: 'Hindi Indian Revised Version Bible',
+    shortName: 'Hindi IRV',
+    languageName: 'Hindi',
+    languageCode: 'hin',
+  },
+  mal_irv: {
+    name: 'Malayalam Indian Revised Version Bible',
+    shortName: 'Malayalam IRV',
+    languageName: 'Malayalam',
+    languageCode: 'mal',
+  },
+  tel_irv: {
+    name: 'Telugu Indian Revised Version Bible',
+    shortName: 'Telugu IRV',
+    languageName: 'Telugu',
+    languageCode: 'tel',
+  },
+  kan_irv: {
+    name: 'Kannada Indian Revised Version Bible',
+    shortName: 'Kannada IRV',
+    languageName: 'Kannada',
+    languageCode: 'kan',
+  },
+  spa_pdt: {
+    name: 'Palabra de Dios para Todos',
+    shortName: 'PDT',
+    languageName: 'Spanish',
+    languageCode: 'spa',
+  },
+  spa_rvr: { name: 'Reina Valera 1909', shortName: 'RVR', languageName: 'Spanish', languageCode: 'spa' },
+  spa_rvr1960: {
+    name: 'Reina Valera 1960',
+    shortName: 'RVR1960',
+    languageName: 'Spanish',
+    languageCode: 'spa',
+  },
+  spa_rvg: {
+    name: 'Reina Valera Godoy',
+    shortName: 'RVG',
+    languageName: 'Spanish',
+    languageCode: 'spa',
+  },
+  heb_mas: {
+    name: 'Masoretic Hebrew Text',
+    shortName: 'MAS',
+    languageName: 'Hebrew',
+    languageCode: 'heb',
+  },
+  heb_wlc: {
+    name: 'Hebrew Westminster Leningrad Codex',
+    shortName: 'WLC',
+    languageName: 'Hebrew',
+    languageCode: 'heb',
+  },
+  grc_gtr: {
+    name: 'Greek New Testament — Textus Receptus',
+    shortName: 'GTR',
+    languageName: 'Greek',
+    languageCode: 'grc',
+  },
+  eng_asv: {
+    name: 'American Standard Version',
+    shortName: 'ASV',
+    languageName: 'English',
+    languageCode: 'eng',
+  },
+  eng_bsb: {
+    name: 'Berean Study Bible',
+    shortName: 'BSB',
+    languageName: 'English',
+    languageCode: 'eng',
+  },
+  PDT: {
+    name: 'Palabra de Dios para Todos',
+    shortName: 'PDT',
+    languageName: 'Spanish',
+    languageCode: 'spa',
+  },
+  RVR: { name: 'Reina Valera 1909', shortName: 'RVR', languageName: 'Spanish', languageCode: 'spa' },
+  MAS: { name: 'Masoretic Hebrew Text', shortName: 'MAS', languageName: 'Hebrew', languageCode: 'heb' },
+  kjt_luk: {
+    name: 'The Book of Luke in Karen Pwo Phrae',
+    shortName: 'Karen Pwo Phrae Luke',
+    languageName: 'Phrae Pwo Karen',
+    languageCode: 'kjt',
+  },
+  kjt_ea: {
+    name: 'Tun (Karen Pwo Phrae)',
+    shortName: 'KPP',
+    languageName: 'Phrae Pwo Karen',
+    languageCode: 'kjt',
+  },
 };
 
 /** True when a stored title is still a raw id (`eng_bbe`, `kjt_luk`, ...). */
@@ -275,9 +435,10 @@ function hasRawVersionIdName(meta: BibleVersionMeta): boolean {
 /** Resolve true human metadata for a version id: dictionary -> curated catalog. */
 function resolveKnownVersionMeta(versionId: string): KnownVersionMeta | null {
   const normalized = normalizeVersionId(versionId);
-  const direct = KNOWN_RAW_VERSION_IDS[versionId]
-    ?? KNOWN_RAW_VERSION_IDS[versionId.toLowerCase()]
-    ?? KNOWN_RAW_VERSION_IDS[normalized];
+  const direct =
+    KNOWN_RAW_VERSION_IDS[versionId] ??
+    KNOWN_RAW_VERSION_IDS[versionId.toLowerCase()] ??
+    KNOWN_RAW_VERSION_IDS[normalized];
   if (direct) return direct;
   const known = findDefaultVersion(versionId);
   if (known) {
@@ -350,9 +511,7 @@ export interface VersionMetaForBooks {
  */
 const customBookNamesCache = new Map<string, Record<number, string>>();
 
-export async function getVersionBookNames(
-  versionId: string,
-): Promise<Record<number, string>> {
+export async function getVersionBookNames(versionId: string): Promise<Record<number, string>> {
   const normalized = normalizeVersionId(versionId);
   const booksById = await getVersionBooksById(normalized);
   const names: Record<number, string> = {};
@@ -370,9 +529,7 @@ export async function getVersionBookNames(
  */
 const versionBooksByIdCache = new Map<string, Record<number, VersionBookMeta>>();
 
-export async function getVersionBooksById(
-  versionId: string,
-): Promise<Record<number, VersionBookMeta>> {
+export async function getVersionBooksById(versionId: string): Promise<Record<number, VersionBookMeta>> {
   const normalized = normalizeVersionId(versionId);
   const cached = versionBooksByIdCache.get(normalized);
   if (cached) return cached;
@@ -393,6 +550,11 @@ export async function getVersionBooksById(
 
 export function clearVersionCaches(versionId?: string): void {
   if (versionId === undefined) {
+    parsedBiblesCache.clear();
+    versionManifestCache.clear();
+    versionCoverageCache.clear();
+    customBookNamesCache.clear();
+    chapterVerseCountsCache.clear();
     versionBooksByIdCache.clear();
     chapterMemoryCache.clear();
     return;
@@ -403,6 +565,9 @@ export function clearVersionCaches(versionId?: string): void {
   for (const key of [...chapterMemoryCache.keys()]) {
     if (key.startsWith(`${normalized}::`)) chapterMemoryCache.delete(key);
   }
+  for (const key of chapterVerseCountsCache.keys()) {
+    if (key.startsWith(normalized + ':')) chapterVerseCountsCache.delete(key);
+  }
   versionBooksByIdCache.delete(normalized);
   customBookNamesCache.delete(normalized);
   parsedBiblesCache.delete(normalized);
@@ -411,9 +576,7 @@ export function clearVersionCaches(versionId?: string): void {
 }
 
 /** Overall language label & id of the version, whatever is known about it. */
-export async function getVersionMetaForBooks(
-  versionId: string,
-): Promise<VersionMetaForBooks> {
+export async function getVersionMetaForBooks(versionId: string): Promise<VersionMetaForBooks> {
   const normalized = normalizeVersionId(versionId);
   const known = resolveKnownVersionMeta(normalized);
   let language = known?.languageName ?? '';
@@ -438,6 +601,7 @@ export const INSTALLED_REGISTRY_KEY = '@installed_bible_versions_v2';
 
 /** Metadata for one Bible version installed on this device. */
 export interface BibleVersionMeta {
+  coverage?: string;
   id: string;
   name: string;
   shortName: string;
@@ -489,13 +653,16 @@ function getBundledTamilBsi(): LocalBibleFile {
 }
 
 /** Read one chapter from any supported full-Bible payload shape. */
-function extractChapterVerses(
-  rawData: unknown,
-  bookId: number,
-  chapterNum: number,
-): ChapterVerse[] {
-  if (!Number.isInteger(bookId) || bookId < 1 || bookId > 66 ||
-    !Number.isInteger(chapterNum) || chapterNum < 1 || !rawData || typeof rawData !== 'object') {
+function extractChapterVerses(rawData: unknown, bookId: number, chapterNum: number): ChapterVerse[] {
+  if (
+    !Number.isInteger(bookId) ||
+    bookId < 1 ||
+    bookId > 66 ||
+    !Number.isInteger(chapterNum) ||
+    chapterNum < 1 ||
+    !rawData ||
+    typeof rawData !== 'object'
+  ) {
     return [];
   }
 
@@ -507,9 +674,10 @@ function extractChapterVerses(
   const chapterIndex = chapterNum - 1;
   const books = data.books ?? data.Book;
   const rawBook = Array.isArray(books) ? books[bookIndex] : undefined;
-  const bookRecord = rawBook && typeof rawBook === 'object'
-    ? rawBook as { chapters?: unknown; Chapter?: unknown }
-    : undefined;
+  const bookRecord =
+    rawBook && typeof rawBook === 'object'
+      ? (rawBook as { chapters?: unknown; Chapter?: unknown })
+      : undefined;
   const rawChapters = bookRecord?.chapters ?? bookRecord?.Chapter;
   const rawChapter = Array.isArray(rawChapters)
     ? rawChapters[chapterIndex]
@@ -594,11 +762,11 @@ export async function ensureBiblesDirectory(): Promise<string> {
   return biblesDirectoryPath();
 }
 
-/** Cheap check: does `bibles/TAMIL_BSI.json` exist with a full-Bible size? */
+// The complete Bible is already included in the app. No second JSON copy is required.
 export async function isTamilBsiDiskReady(): Promise<boolean> {
   try {
-    const info = await FileSystem.getInfoAsync(bibleFilePath(TAMIL_BSI_ID));
-    return info.exists && (info.size ?? 0) > 1_000_000;
+    await ensureBiblesDirectory();
+    return validateBsiShape(getBundledTamilBsi());
   } catch {
     return false;
   }
@@ -677,21 +845,8 @@ function emitTamilProgress(pct: number): void {
   for (const listener of tamilProgressListeners) listener(pct);
 }
 
-/**
- * First-launch auto-install of the complete Tamil BSI Bible.
- *
- * Idempotent and safe to call on every launch: when
- * `bibles/TAMIL_BSI.json` already exists and holds the full 66-book Bible
- * (>1MB), it only refreshes the `@installed_bible_versions_v2` registry.
- * Otherwise the full Bible is materialized from the bundled asset when its
- * JSON is >5MB, or downloaded from the godlytalias mirror, normalized to
- * `{ version: 'TAMIL_BSI', books: [...] }`, written to disk and registered.
- *
- * @param onProgress optional 0-100 percent callback (multiple listeners OK).
- */
-export async function ensureDefaultTamilBsiInstalled(
-  onProgress?: (pct: number) => void,
-): Promise<void> {
+// Recovery path only, used when the asset fails validation.
+export async function ensureDefaultTamilBsiInstalled(onProgress?: (pct: number) => void): Promise<void> {
   if (onProgress) tamilProgressListeners.add(onProgress);
   try {
     if (!tamilInstallPromise) {
@@ -716,27 +871,9 @@ async function runDefaultTamilBsiInstall(): Promise<void> {
     return;
   }
 
-  // 1. Prefer the bundled full asset (>5MB) — no network and always complete.
-  try {
-    const rawAsset = getCachedTamilBsi();
-    emitTamilProgress(20);
-    const normalized = assertValidTamilBsi(
-      normalizeAnyBiblePayload(TAMIL_BSI_ID, rawAsset),
-      'bundled Tamil Bible asset',
-    );
-    emitTamilProgress(45);
-    const diskPayload = tamilBsiDiskPayload(normalized);
-    await ensureBiblesDirectory();
-    emitTamilProgress(65);
-    await FileSystem.writeAsStringAsync(canonicalPath, JSON.stringify(diskPayload), {
-      encoding: FileSystem.EncodingType.UTF8,
-    });
-    emitTamilProgress(85);
-    await registerTamilBsiFromDisk();
+  if (await isTamilBsiDiskReady()) {
     emitTamilProgress(100);
     return;
-  } catch {
-    // Bundled asset unreadable/invalid — fall through to the network copy.
   }
 
   // 2. Network fallback: the godlytalias Tamil whole-Bible JSON.
@@ -786,7 +923,28 @@ async function readJsonFile<T>(path: string): Promise<T | null> {
 }
 
 /** In-memory cache of parsed Bible files — one render-ready entry per version. */
-const parsedBiblesCache = new Map<string, LocalBibleFile>();
+// Bound parsed translations and chapter references independently on low-memory phones.
+class RecentMap<T> extends Map<string, T> {
+  constructor(private readonly limit: number) {
+    super();
+  }
+  override get(key: string) {
+    const value = super.get(key);
+    if (value !== undefined) {
+      super.delete(key);
+      super.set(key, value);
+    }
+    return value;
+  }
+  override set(key: string, value: T) {
+    super.delete(key);
+    super.set(key, value);
+    if (this.size > this.limit) super.delete(this.keys().next().value!);
+    return this;
+  }
+}
+const parsedBiblesCache = new RecentMap<LocalBibleFile>(2);
+const pendingReads = new Map<string, Promise<LocalBibleFile | null>>();
 
 /**
  * Read + normalize one stored Bible file. Accepts the local shape as well as
@@ -796,8 +954,23 @@ const parsedBiblesCache = new Map<string, LocalBibleFile>();
  * is missing or unrecognized.
  */
 async function readLocalBibleFile(versionId: string): Promise<LocalBibleFile | null> {
+  if (isBundledVersionId(versionId)) {
+    try {
+      return getBundledTamilBsi();
+    } catch {
+      /* use recovered disk file */
+    }
+  }
   const cached = parsedBiblesCache.get(versionId);
   if (cached) return cached;
+  const pending = pendingReads.get(versionId);
+  if (pending) return pending;
+  const request = readVersionFile(versionId).finally(() => pendingReads.delete(versionId));
+  pendingReads.set(versionId, request);
+  return request;
+}
+
+async function readVersionFile(versionId: string) {
   const raw = await readJsonFile<unknown>(bibleFilePath(versionId));
   if (!raw) return null;
   const normalized = normalizeAnyBiblePayload(versionId, raw);
@@ -1015,9 +1188,7 @@ export interface VersionBookEntry {
  * `nativeName` with `BIBLE_BOOKS[bookId - 1].englishName` — so Odia
  * `Hebrews` always sits next to `Hebrews`, never `Psalms`.
  */
-export async function getAvailableBookEntriesForVersion(
-  versionId: string,
-): Promise<VersionBookEntry[]> {
+export async function getAvailableBookEntriesForVersion(versionId: string): Promise<VersionBookEntry[]> {
   const normalizedId = normalizeVersionId(versionId);
   const [bookIds, booksById] = await Promise.all([
     getAvailableBooksForVersion(normalizedId),
@@ -1046,6 +1217,8 @@ export interface VersionBookManifestEntry {
   /** Canonical English name (`Matthew`). */
   englishName: string;
   /** The version's own chapter count for this book (28 for Matthew...). */
+  availableChapters: number[];
+  offlineChapters: number;
   chapters: number;
   /** Testament section derived from the canonical id. */
   testament: 'OT' | 'NT';
@@ -1061,24 +1234,19 @@ const versionManifestCache = new Map<string, VersionBookManifestEntry[]>();
  * `[]` when a non-bundled version has no readable local file — never the
  * canonical 66-book filler list.
  */
-export async function getVersionBooksManifest(
-  versionId: string,
-): Promise<VersionBookManifestEntry[]> {
+export async function getVersionBooksManifest(versionId: string): Promise<VersionBookManifestEntry[]> {
   const normalized = normalizeVersionId(versionId);
   const cached = versionManifestCache.get(normalized);
   if (cached) return cached;
 
   let local: LocalBibleFile | null = null;
   try {
-    local = isBundledVersionId(normalized)
-      ? getBundledTamilBsi()
-      : await readLocalBibleFile(normalized);
+    local = await readLocalBibleFile(normalized);
   } catch {
     local = null;
   }
 
   if (!local || local.books.length === 0) {
-    versionManifestCache.set(normalized, []);
     return [];
   }
 
@@ -1091,14 +1259,16 @@ export async function getVersionBooksManifest(
     }
     seen.add(book.id);
     const canonical = getBookById(book.id);
-    const liveMax = maxChapterInLocalBook(book);
-    const declared = book.totalChapters && book.totalChapters > 0 ? book.totalChapters : 0;
-    // TRUE chapter count from the version itself: its declared count or the
-    // highest chapter physically present. The canonical count is only a last
-    // resort for files that carry no chapter information at all, so a version
-    // that really has fewer chapters is never inflated.
-    const observed = Math.max(declared, liveMax);
-    const chapters = observed > 0 ? observed : canonical?.chaptersCount ?? 0;
+    const stored = Object.keys(book.chapters)
+      .map(Number)
+      .filter((n) => Number.isInteger(n) && n > 0 && book.chapters[String(n)]?.length)
+      .sort((a, b) => a - b);
+    // Only an explicitly online book may advertise chapters without local verses.
+    const availableChapters = stored.length
+      ? stored
+      : Array.from({ length: Math.min(300, book.totalChapters || 0) }, (_, i) => i + 1);
+    const chapters = availableChapters.at(-1) ?? 0;
+    if (!chapters) continue;
     // The bundled asset stores ids only, so its native names come from the
     // canonical Tamil dictionary; other versions keep their own `name` —
     // except raw USFM codes (`GEN`, `1SA`), which are replaced with the
@@ -1111,13 +1281,12 @@ export async function getVersionBooksManifest(
           local.languageCode,
         );
     manifest.push({
+      availableChapters,
+      offlineChapters: stored.length,
       bookId: book.id,
       nativeName,
       englishName:
-        canonical?.englishName ||
-        book.commonName?.trim() ||
-        book.name?.trim() ||
-        `Book ${book.id}`,
+        canonical?.englishName || book.commonName?.trim() || book.name?.trim() || `Book ${book.id}`,
       chapters,
       testament: book.id <= 39 ? 'OT' : 'NT',
     });
@@ -1134,8 +1303,11 @@ function isSkippedHelloaoNode(item: Record<string, unknown>): boolean {
   if (type === 'heading' || type === 'footnote' || type === 'note') return true;
   // Note-reference nodes (`{ noteId: "..." }` with no text) must stay silent.
   if (
-    item.noteId !== undefined && item.noteId !== null &&
-    item.text === undefined && item.content === undefined && item.items === undefined
+    item.noteId !== undefined &&
+    item.noteId !== null &&
+    item.text === undefined &&
+    item.content === undefined &&
+    item.items === undefined
   ) {
     return true;
   }
@@ -1246,13 +1418,15 @@ function normalizePreNormalizedBible(
     }
     books.push({
       id,
-      name: typeof bookData.name === 'string'
-        ? bookData.name
-        : getBookById(id)?.englishName ?? `Book ${id}`,
+      name:
+        typeof bookData.name === 'string'
+          ? bookData.name
+          : (getBookById(id)?.englishName ?? `Book ${id}`),
       helloaoBookId: USFM_BY_BOOK_ID[id],
-      totalChapters: Array.isArray(bookData.chapters) && bookData.chapters.length > 0
-        ? bookData.chapters.length
-        : undefined,
+      totalChapters:
+        Array.isArray(bookData.chapters) && bookData.chapters.length > 0
+          ? bookData.chapters.length
+          : undefined,
       chapters,
     });
   });
@@ -1310,7 +1484,19 @@ function normalizeBookNameKey(value: string): string {
 const GOSPEL_NAME_KEYS: readonly { bookId: number; keys: readonly string[] }[] = [
   {
     bookId: 40,
-    keys: ['matthew', 'matt', 'matthaus', 'matthaeus', 'matthieu', 'mateo', 'matteo', 'matvey', 'матфей', 'матфея', 'матф'],
+    keys: [
+      'matthew',
+      'matt',
+      'matthaus',
+      'matthaeus',
+      'matthieu',
+      'mateo',
+      'matteo',
+      'matvey',
+      'матфей',
+      'матфея',
+      'матф',
+    ],
   },
   {
     bookId: 41,
@@ -1383,14 +1569,8 @@ function canonicalIdFromBookNames(names: readonly string[]): number | null {
  *      39 books -> 1..39, 4 Gospels -> 40..43.
  *   5. The stored numeric id, then the array position.
  */
-export function resolveCanonicalBookId(
-  rawBook: unknown,
-  index: number,
-  totalBooks: number,
-): number {
-  const record = rawBook && typeof rawBook === 'object'
-    ? rawBook as Record<string, unknown>
-    : {};
+export function resolveCanonicalBookId(rawBook: unknown, index: number, totalBooks: number): number {
+  const record = rawBook && typeof rawBook === 'object' ? (rawBook as Record<string, unknown>) : {};
   const names = rawBookNameCandidates(rawBook);
   const nameId = canonicalIdFromBookNames(names);
 
@@ -1432,8 +1612,12 @@ export function resolveCanonicalBookId(
   if (totalBooks === 4) return index + 40;
 
   const storedNumeric = record.id;
-  if (typeof storedNumeric === 'number' && Number.isInteger(storedNumeric) &&
-    storedNumeric >= 1 && storedNumeric <= 66) {
+  if (
+    typeof storedNumeric === 'number' &&
+    Number.isInteger(storedNumeric) &&
+    storedNumeric >= 1 &&
+    storedNumeric <= 66
+  ) {
     return storedNumeric;
   }
   return index + 1;
@@ -1467,8 +1651,7 @@ function repairPartialLocalBookIds(books: LocalBibleBook[]): void {
 function repairStoredLocalBookIds(local: LocalBibleFile): LocalBibleFile {
   if (local.books.length === 0 || local.books.length >= 66) return local;
   const positional27 =
-    local.books.length === 27 &&
-    local.books.every((book, index) => book.id === index + 1);
+    local.books.length === 27 && local.books.every((book, index) => book.id === index + 1);
   if (positional27) {
     // Legacy NT-only files carry positional 1..27 ids AND positional USFM
     // stamps (GEN..HOS), so neither ids nor codes can be trusted: the true
@@ -1509,12 +1692,13 @@ export function buildBooksById(
         ? Math.max(...chapterNumbers)
         : book.totalChapters && book.totalChapters > 0
           ? book.totalChapters
-          : getBookById(book.id)?.chaptersCount ?? 0;
-    const declaredChapters = book.totalChapters && book.totalChapters > 0
-      ? Math.max(book.totalChapters, maxChapter)
-      : liveChapterCount > 0
-        ? liveChapterCount
-        : maxChapter;
+          : (getBookById(book.id)?.chaptersCount ?? 0);
+    const declaredChapters =
+      book.totalChapters && book.totalChapters > 0
+        ? Math.max(book.totalChapters, maxChapter)
+        : liveChapterCount > 0
+          ? liveChapterCount
+          : maxChapter;
     // Raw USFM-code names (`GEN`, `1SA`) are never display titles: resolve
     // them to the version-language book dictionary name.
     const resolvedName = resolveBookDisplayName(book.id, book.name, languageCode);
@@ -1544,10 +1728,7 @@ function withBooksById(local: LocalBibleFile): LocalBibleFile {
 }
 
 /** Convert a helloao `complete.simple.json` into the local file shape. */
-function normalizeHelloaoComplete(
-  versionId: string,
-  payload: HelloaoCompleteFile,
-): LocalBibleFile {
+function normalizeHelloaoComplete(versionId: string, payload: HelloaoCompleteFile): LocalBibleFile {
   const books: LocalBibleBook[] = [];
   const rawBooks = payload.books ?? [];
   rawBooks.forEach((rawBook, index) => {
@@ -1566,21 +1747,24 @@ function normalizeHelloaoComplete(
       typeof bookData.order === 'number' && bookData.order >= 1 && bookData.order <= 66
         ? bookData.order
         : index + 1;
-    const canonicalId = canonicalBookIdFromUsfm(usfm, fallbackId);
+    const canonicalId = canonicalBookIdFromUsfm(usfm, usfm ? 0 : fallbackId);
+    if (!canonicalId || canonicalId > 66) return;
     // USFM-code name guard: some payloads ship books without `name`/
     // `commonName`, leaving the raw `MAT`/`2PE` code as the only label.
-    const languageCode = typeof payload.translation?.language === 'string' ? payload.translation.language : '';
+    const languageCode =
+      typeof payload.translation?.language === 'string' ? payload.translation.language : '';
     const name = resolveBookDisplayName(
       canonicalId,
       typeof bookData.name === 'string' && bookData.name.trim()
         ? bookData.name
         : typeof bookData.commonName === 'string' && bookData.commonName.trim()
           ? bookData.commonName
-          : (usfm || `Book ${canonicalId}`),
+          : usfm || `Book ${canonicalId}`,
       languageCode,
     );
     const commonName =
-      typeof bookData.commonName === 'string' && bookData.commonName.trim() &&
+      typeof bookData.commonName === 'string' &&
+      bookData.commonName.trim() &&
       !isUsfmLikeBookName(bookData.commonName)
         ? bookData.commonName.trim()
         : name;
@@ -1596,19 +1780,18 @@ function normalizeHelloaoComplete(
       name,
       commonName,
       helloaoBookId: usfm,
-      totalChapters: Array.isArray(bookData.chapters) && bookData.chapters.length > 0
-        ? bookData.chapters.length
-        : undefined,
+      totalChapters:
+        Array.isArray(bookData.chapters) && bookData.chapters.length > 0
+          ? bookData.chapters.length
+          : undefined,
       chapters,
     });
   });
   annotateCanonicalBookIds(books);
   const local: LocalBibleFile = {
     versionId,
-    versionName: payload.translation?.englishName ||
-      payload.translation?.shortName || versionId,
-    language: payload.translation?.languageName ||
-      payload.translation?.languageEnglishName || '',
+    versionName: payload.translation?.englishName || payload.translation?.shortName || versionId,
+    language: payload.translation?.languageName || payload.translation?.languageEnglishName || '',
     languageCode: payload.translation?.language || '',
     books,
   };
@@ -1633,7 +1816,10 @@ function isLocalBibleFile(payload: unknown): payload is LocalBibleFile {
     typeof candidate.versionId === 'string' &&
     Array.isArray(candidate.books) &&
     candidate.books.every(
-      (book) => book && typeof book.id === 'number' && typeof book.chapters === 'object' &&
+      (book) =>
+        book &&
+        typeof book.id === 'number' &&
+        typeof book.chapters === 'object' &&
         !Array.isArray(book.chapters),
     )
   );
@@ -1668,11 +1854,12 @@ function parseGodlytaliasChapter(chapter: unknown): ChapterVerse[] {
       text = item;
     } else if (item && typeof item === 'object') {
       const verseItem = item as RawGodlytaliasVerse;
-      text = typeof verseItem.Verse === 'string'
-        ? verseItem.Verse
-        : typeof verseItem.verse === 'string'
-          ? verseItem.verse
-          : '';
+      text =
+        typeof verseItem.Verse === 'string'
+          ? verseItem.Verse
+          : typeof verseItem.verse === 'string'
+            ? verseItem.verse
+            : '';
       if (typeof verseItem.VerseNumber === 'number') number = verseItem.VerseNumber;
       else if (typeof verseItem.VerseID === 'number') number = verseItem.VerseID;
     }
@@ -1684,20 +1871,26 @@ function parseGodlytaliasChapter(chapter: unknown): ChapterVerse[] {
 
 /** Convert a `godlytalias` payload ({Book: ...}) into the local file shape. */
 function normalizeGodlytalias(versionId: string, payload: RawGodlytaliasFile): LocalBibleFile {
-  const rawBooks = Array.isArray(payload.Book) && payload.Book.length > 0
-    ? payload.Book
-    : Array.isArray(payload.books)
-      ? payload.books
-      : [];
+  const rawBooks =
+    Array.isArray(payload.Book) && payload.Book.length > 0
+      ? payload.Book
+      : Array.isArray(payload.books)
+        ? payload.books
+        : [];
   const books: LocalBibleBook[] = [];
   rawBooks.forEach((rawBook, index) => {
-    const name = rawBook?.BookName || rawBook?.BookNameEN || rawBook?.book || rawBook?.name
-      || `Book ${index + 1}`;
+    const name =
+      rawBook?.BookName || rawBook?.BookNameEN || rawBook?.book || rawBook?.name || `Book ${index + 1}`;
     // FIX 4 — German `Matthäus` (positional 1) resolves to Matthew (40).
     const id = resolveCanonicalBookId(rawBook, index, rawBooks.length);
     const chapters: Record<string, ChapterVerse[]> = {};
-    const rawChapters = (Array.isArray(rawBook?.Chapter) ? rawBook.Chapter
-      : Array.isArray(rawBook?.chapters) ? rawBook.chapters : []) as unknown[];
+    const rawChapters = (
+      Array.isArray(rawBook?.Chapter)
+        ? rawBook.Chapter
+        : Array.isArray(rawBook?.chapters)
+          ? rawBook.chapters
+          : []
+    ) as unknown[];
     rawChapters.forEach((rawChapter, chapterIndex) => {
       const parsed = parseGodlytaliasChapter(rawChapter);
       if (parsed.length > 0) chapters[String(chapterIndex + 1)] = parsed;
@@ -1737,8 +1930,9 @@ function parseThiagobodrukVerse(item: unknown, position: number): ChapterVerse |
     const raw = holder.Verse ?? holder.verse ?? holder.text ?? holder.Text;
     if (typeof raw !== 'string') return null;
     const text = raw.replace(/\s+/g, ' ').trim();
-    const numberInItem = (item as { VerseNumber?: unknown; verse_no?: unknown }).VerseNumber
-      ?? (item as { verse_no?: unknown }).verse_no;
+    const numberInItem =
+      (item as { VerseNumber?: unknown; verse_no?: unknown }).VerseNumber ??
+      (item as { verse_no?: unknown }).verse_no;
     const verseNumber = typeof numberInItem === 'number' ? numberInItem : position;
     return text ? { verse: verseNumber, text } : null;
   }
@@ -1756,16 +1950,13 @@ function parseThiagobodrukVerse(item: unknown, position: number): ChapterVerse |
  * (40..66, e.g. `grc_grctr`), 39 entries to the Old Testament (1..39, e.g.
  * `he_wlc`), everything else to Genesis..Revelation (1..66).
  */
-function normalizeThiagobodruk(
-  versionId: string,
-  payload: RawThiagobodrukFile,
-): LocalBibleFile {
+function normalizeThiagobodruk(versionId: string, payload: RawThiagobodrukFile): LocalBibleFile {
   const rawBooks: unknown[] = Array.isArray(payload)
     ? (payload as unknown[])
     : Object.keys(payload as Record<string, unknown[]>)
-      .filter((key) => /^\d+$/.test(key))
-      .sort((a, b) => Number(a) - Number(b))
-      .map((key) => (payload as Record<string, unknown[]>)[key]);
+        .filter((key) => /^\d+$/.test(key))
+        .sort((a, b) => Number(a) - Number(b))
+        .map((key) => (payload as Record<string, unknown[]>)[key]);
   const idForIndex = (index: number): number => {
     if (rawBooks.length === 27) return index + 40;
     return index + 1;
@@ -1775,9 +1966,10 @@ function normalizeThiagobodruk(
     if (index >= 66) return;
     const id = idForIndex(index);
     const chapters: Record<string, ChapterVerse[]> = {};
-    const record = rawBook && typeof rawBook === 'object'
-      ? rawBook as { chapters?: unknown; Chapter?: unknown }
-      : undefined;
+    const record =
+      rawBook && typeof rawBook === 'object'
+        ? (rawBook as { chapters?: unknown; Chapter?: unknown })
+        : undefined;
     const chapterSource = Array.isArray(rawBook)
       ? rawBook
       : record && Array.isArray(record.chapters)
@@ -1862,9 +2054,10 @@ function normalizeGetbible(versionId: string, payload: RawGetbibleFile): LocalBi
       (bookRecord.chapters as unknown[]).forEach((rawChapter) => {
         if (!rawChapter || typeof rawChapter !== 'object') return;
         const chapter = rawChapter as RawGetbibleChapter;
-        const chapterNumber = typeof chapter.chapter === 'number'
-          ? chapter.chapter
-          : parseInt(String(chapter.chapter ?? ''), 10);
+        const chapterNumber =
+          typeof chapter.chapter === 'number'
+            ? chapter.chapter
+            : parseInt(String(chapter.chapter ?? ''), 10);
         if (!Number.isFinite(chapterNumber) || chapterNumber < 1) return;
         const verses: ChapterVerse[] = [];
         const verseList = Array.isArray(chapter.verses) ? chapter.verses : [];
@@ -1872,9 +2065,8 @@ function normalizeGetbible(versionId: string, payload: RawGetbibleFile): LocalBi
           if (!item || typeof item !== 'object') return;
           const verse = item as RawGetbibleVerse;
           if (typeof verse.text !== 'string' || !verse.text.trim()) return;
-          const number = typeof verse.verse === 'number'
-            ? verse.verse
-            : parseInt(String(verse.verse ?? ''), 10);
+          const number =
+            typeof verse.verse === 'number' ? verse.verse : parseInt(String(verse.verse ?? ''), 10);
           verses.push({
             verse: Number.isFinite(number) && number > 0 ? number : verseIndex + 1,
             text: verse.text.replace(/\s+/g, ' ').trim(),
@@ -1898,11 +2090,12 @@ function normalizeGetbible(versionId: string, payload: RawGetbibleFile): LocalBi
   annotateCanonicalBookIds(books);
   const local: LocalBibleFile = {
     versionId,
-    versionName: typeof payload.translation === 'string' && payload.translation
-      ? payload.translation
-      : typeof payload.abbreviation === 'string' && payload.abbreviation
-        ? payload.abbreviation
-        : versionId,
+    versionName:
+      typeof payload.translation === 'string' && payload.translation
+        ? payload.translation
+        : typeof payload.abbreviation === 'string' && payload.abbreviation
+          ? payload.abbreviation
+          : versionId,
     language: typeof payload.language === 'string' ? payload.language : '',
     languageCode: typeof payload.lang === 'string' ? payload.lang : '',
     books,
@@ -1915,10 +2108,7 @@ function normalizeGetbible(versionId: string, payload: RawGetbibleFile): LocalBi
  * Parse ANY supported Bible payload into the local shape. Returns null for
  * unrecognized structures so callers can surface a clear error.
  */
-export function normalizeAnyBiblePayload(
-  versionId: string,
-  payload: unknown,
-): LocalBibleFile | null {
+export function normalizeAnyBiblePayload(versionId: string, payload: unknown): LocalBibleFile | null {
   if (!payload || typeof payload !== 'object') return null;
 
   // 1. Already the normalized local shape (bundled seed + re-downloads).
@@ -1947,21 +2137,23 @@ export function normalizeAnyBiblePayload(
     // with `{ chapter, verses }` children — a shape the godlytalias chapter
     // parser would silently drop every verse of.
     if (typeof record.translation === 'string' && record.books.length > 10) {
-      const sampleBook = record.books.find(
-        (entry) => entry && typeof entry === 'object',
-      ) as Record<string, unknown> | undefined;
+      const sampleBook = record.books.find((entry) => entry && typeof entry === 'object') as
+        Record<string, unknown> | undefined;
       const hasGetbibleChapters = sampleBook
         ? Array.isArray(sampleBook.chapters) &&
-          sampleBook.chapters.some(
-            (node) => node && typeof node === 'object' && !Array.isArray(node),
-          )
+          sampleBook.chapters.some((node) => node && typeof node === 'object' && !Array.isArray(node))
         : false;
       if (sampleBook && ('nr' in sampleBook || hasGetbibleChapters)) {
         return normalizeGetbible(versionId, payload as RawGetbibleFile);
       }
     }
     if (firstBook && typeof firstBook === 'object' && 'chapters' in firstBook) {
-      const wrapper = record as { books: unknown[]; versionName?: string; language?: string; languageCode?: string };
+      const wrapper = record as {
+        books: unknown[];
+        versionName?: string;
+        language?: string;
+        languageCode?: string;
+      };
       if (record.versionName || record.versionId || record.version) {
         return normalizePreNormalizedBible(versionId, wrapper);
       }
@@ -1978,8 +2170,7 @@ export function normalizeAnyBiblePayload(
   }
 
   // 3. godlytalias: { Book: [{ BookName, Chapter: [[{ Verse: "..." }]] }] }.
-  const bookArray = (payload as RawGodlytaliasFile).Book
-    ?? (payload as RawGodlytaliasFile).books;
+  const bookArray = (payload as RawGodlytaliasFile).Book ?? (payload as RawGodlytaliasFile).books;
   if (Array.isArray(bookArray)) {
     const sample = bookArray.find((book) => book && typeof book === 'object');
     if (sample) {
@@ -2018,8 +2209,8 @@ export async function downloadBibleVersion(
   onProgress?: (progress: DownloadProgress) => void,
 ): Promise<void> {
   if (version.source === 'bundled') {
-    await ensureDefaultTamilBsiInstalled(
-      (pct) => onProgress?.({
+    await ensureDefaultTamilBsiInstalled((pct) =>
+      onProgress?.({
         versionId: version.id,
         percent: pct,
         bytesWritten: 0,
@@ -2035,12 +2226,14 @@ export async function downloadBibleVersion(
   // endpoint first, then getbible / thiagobodruk / godlytalias mirrors
   // registered for this version. Every payload shape is handled by
   // `normalizeAnyBiblePayload`.
-  const primaryUrl = version.source === 'json'
-    ? version.downloadUrl
-    : helloaoVersionUrl(rawTranslationId);
+  const primaryUrl =
+    version.source === 'json' ? version.downloadUrl : helloaoVersionUrl(rawTranslationId);
   const candidateUrls: string[] = [];
   if (primaryUrl) candidateUrls.push(primaryUrl);
-  for (const url of fallbackJsonEndpoints(version.id, version.helloaoTranslationId ?? rawTranslationId)) {
+  for (const url of fallbackJsonEndpoints(
+    version.id,
+    version.helloaoTranslationId ?? rawTranslationId,
+  )) {
     if (!candidateUrls.includes(url)) candidateUrls.push(url);
   }
 
@@ -2048,7 +2241,6 @@ export async function downloadBibleVersion(
   const tempPath = `${biblesDirectoryPath()}${safeFileStem(version.id)}.partial.json`;
 
   let localFile: LocalBibleFile | null = null;
-  let sawHttpResponse = false;
 
   type FileSystemDownloadProgress = {
     totalBytesWritten: number;
@@ -2077,14 +2269,14 @@ export async function downloadBibleVersion(
     try {
       const resumable = FileSystem.createDownloadResumable(url, tempPath, {}, onDownloadProgress);
       const res = await resumable.downloadAsync();
-      sawHttpResponse = sawHttpResponse || (res !== undefined && res !== null);
+
       if (res && res.status >= 200 && res.status < 300) {
         const raw = await FileSystem.readAsStringAsync(tempPath, {
           encoding: FileSystem.EncodingType.UTF8,
         });
         const parsed: unknown = JSON.parse(raw);
         const normalized = normalizeAnyBiblePayload(version.id, parsed);
-        if (normalized && normalized.books.length > 0) {
+        if (normalized?.books.some((book) => Object.values(book.chapters).some((ch) => ch.length > 0))) {
           localFile = normalized;
           break;
         }
@@ -2102,9 +2294,8 @@ export async function downloadBibleVersion(
   // only) so partial installs keep their on-demand chapter fetching.
   if (!localFile || !localFile.books.length) {
     onProgress?.({ versionId: version.id, percent: 50, bytesWritten: 0, totalBytes: 0 });
-    const skeletonTranslationId = version.source === 'json'
-      ? version.helloaoTranslationId ?? null
-      : rawTranslationId;
+    const skeletonTranslationId =
+      version.source === 'json' ? (version.helloaoTranslationId ?? null) : rawTranslationId;
     let booksPayload: any = null;
     if (skeletonTranslationId) {
       try {
@@ -2117,8 +2308,6 @@ export async function downloadBibleVersion(
       }
     }
 
-    const isOtOnly = /heb|mas/i.test(version.id) || /hebrew/i.test(version.languageName);
-    const maxBook = isOtOnly ? 39 : 66;
     const skeletonBooks: LocalBibleBook[] = [];
 
     if (booksPayload?.books && Array.isArray(booksPayload.books)) {
@@ -2128,7 +2317,7 @@ export async function downloadBibleVersion(
       for (const b of booksPayload.books) {
         const usfm = (b.id || '').toUpperCase();
         const bookId = getBookIdFromUsfm(usfm);
-        if (bookId && (!isOtOnly || bookId <= 39)) {
+        if (bookId) {
           const declaredChapters = Number(
             b.numberOfChapters ?? b.numberOfSections ?? b.chapterCount ?? 0,
           );
@@ -2137,7 +2326,7 @@ export async function downloadBibleVersion(
             // USFM-code name guard — `2PE` style labels become localized names.
             name: resolveBookDisplayName(
               bookId,
-              typeof b.name === 'string' && b.name ? b.name : (b.commonName || usfm),
+              typeof b.name === 'string' && b.name ? b.name : b.commonName || usfm,
               booksPayload?.translation?.language || version.languageCode,
             ),
             helloaoBookId: usfm,
@@ -2151,29 +2340,9 @@ export async function downloadBibleVersion(
       }
     }
 
-    if (skeletonBooks.length === 0) {
-      for (let i = 1; i <= maxBook; i++) {
-        const usfm = getUsfmBookCode(i);
-        skeletonBooks.push({
-          id: i,
-          name: resolveBookDisplayName(i, usfm, version.languageCode),
-          helloaoBookId: usfm,
-          totalChapters: getBookById(i)?.chaptersCount,
-          chapters: {},
-        });
-      }
-    }
-
-    // Dead source + no helloao on-demand grid ⇒ nothing can ever be read:
-    // blacklist the id so lists stop offering it and let the caller show the
-    // download failure.
-    const hasData = skeletonBooks.some((book) => Object.keys(book.chapters).length > 0);
-    if (!skeletonTranslationId && !hasData) {
-      if (sawHttpResponse) {
-        void markVersionFailed(version.id);
-      }
+    if (!skeletonBooks.length) {
       throw new Error(
-        `Could not download “${version.name}” — every mirror for this translation is unreachable.`,
+        `Could not verify any chapters for ${version.name}. Check your connection and retry.`,
       );
     }
 
@@ -2186,11 +2355,38 @@ export async function downloadBibleVersion(
     };
   }
 
+  const onlineOnly = localFile.books.every((b) => Object.keys(b.chapters).length === 0);
+  const offline = localFile.books.reduce((sum, b) => sum + Object.keys(b.chapters).length, 0);
+  const coverage = `${localFile.books.length} books · ${onlineOnly ? 'Online chapters' : offline + ' chapters offline'}`;
   const finalPath = bibleFilePath(version.id);
-  await FileSystem.writeAsStringAsync(finalPath, JSON.stringify(localFile), {
-    encoding: FileSystem.EncodingType.UTF8,
-  });
+  if ((await FileSystem.getInfoAsync(finalPath)).exists) {
+    const previous = await readLocalBibleFile(version.id);
+    const existing = previous?.books.reduce((sum, b) => sum + Object.keys(b.chapters).length, 0) ?? 0;
+    if (onlineOnly || existing > offline)
+      throw Error('Could not retrieve a complete replacement. Your existing download is unchanged.');
+  }
 
+  const stagedPath = finalPath + '.new';
+  try {
+    await FileSystem.writeAsStringAsync(stagedPath, JSON.stringify(localFile), {
+      encoding: FileSystem.EncodingType.UTF8,
+    });
+    // Expo move replaces an existing file differently on iOS and Android.
+    const previousPath = finalPath + '.previous';
+    const replacing = (await FileSystem.getInfoAsync(finalPath)).exists;
+    if (replacing) await FileSystem.moveAsync({ from: finalPath, to: previousPath });
+    try {
+      await FileSystem.moveAsync({ from: stagedPath, to: finalPath });
+    } catch (err) {
+      if (replacing) await FileSystem.moveAsync({ from: previousPath, to: finalPath });
+      throw err;
+    }
+    if (replacing)
+      await FileSystem.deleteAsync(previousPath, { idempotent: true }).catch(() => undefined);
+  } finally {
+    await FileSystem.deleteAsync(stagedPath, { idempotent: true }).catch(() => undefined);
+  }
+  clearVersionCaches(version.id);
   // Warm the parsed-Bible memory cache and register in device registry
   parsedBiblesCache.set(normalizeVersionId(version.id), localFile);
   // A successful install un-blacklists the id (it may only have failed once —
@@ -2201,10 +2397,10 @@ export async function downloadBibleVersion(
   customBookNamesCache.delete(normalizeVersionId(version.id));
   versionBooksByIdCache.delete(normalizeVersionId(version.id));
   versionManifestCache.delete(normalizeVersionId(version.id));
-  // Warm the book/chapter coverage cache so pickers resolve availability.
-  void getVersionCoverage(version.id);
+
   const knownMeta = resolveKnownVersionMeta(version.id);
   await registerInstalledVersion({
+    coverage,
     id: version.id,
     name: pickHumanVersionName(knownMeta?.name ?? version.name, localFile.versionName),
     shortName: knownMeta?.shortName || version.shortName,
@@ -2244,12 +2440,15 @@ export async function downloadHelloaoChapter(
   let lastError: Error | null = null;
   for (const url of candidateUrls) {
     try {
-      const response = await fetch(url);
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
+      const response = await fetch(url, { signal: controller.signal }).finally(() =>
+        clearTimeout(timeout),
+      );
       if (!response.ok) continue;
       const payload = (await response.json()) as any;
       const content =
-        payload?.chapter?.content ?? payload?.content ??
-        payload?.chapter?.verses ?? payload?.verses;
+        payload?.chapter?.content ?? payload?.content ?? payload?.chapter?.verses ?? payload?.verses;
       const verses = extractHelloaoVerses(content);
       if (verses.length > 0) {
         await ensureBiblesDirectory();
@@ -2301,22 +2500,9 @@ function findBook(localFile: LocalBibleFile, bookId: number): LocalBibleBook | u
   );
 }
 
-/**
- * Resolve a book reference that may be either a 1-based canonical book id
- * (1..66, matching `@/constants/books`) or a 0-based positional index
- * (0..65). The canonical-id interpretation always wins when a book with that
- * id exists; the positional list is the safe fallback so callers can never
- * go out of bounds.
- */
+// References are canonical. Index 1 in a partial New Testament is not Genesis.
 function resolveBookRef(localFile: LocalBibleFile, bookRef: number): LocalBibleBook | undefined {
-  if (!Number.isInteger(bookRef) || bookRef < 0 || bookRef > 66) return undefined;
-  const byId = findBook(localFile, bookRef);
-  if (byId) return byId;
-  if (bookRef <= 65) {
-    const byIndex = localFile.books[bookRef];
-    if (byIndex) return byIndex;
-  }
-  return undefined;
+  return findBook(localFile, bookRef);
 }
 
 /** Helper: look up verses for one book/chapter inside a parsed local file. */
@@ -2350,7 +2536,7 @@ export interface ChapterLoadResult {
  * stale chapter from another version because no key omits `versionId` and
  * nothing is shared across versions.
  */
-const chapterMemoryCache = new Map<string, ChapterVerse[]>();
+const chapterMemoryCache = new RecentMap<ChapterVerse[]>(32);
 
 function chapterMemoryKey(versionId: string, bookId: number, chapter: number): string {
   return `${versionId}::${bookId}::${chapter}`;
@@ -2383,24 +2569,24 @@ async function fetchChapterVerses(
   const cachedChapter = await readJsonFile<CachedChapterFile>(
     chapterCachePath(normalizedId, bookId, chapter),
   );
-  if (cachedChapter?.verses?.length) {
+  if (
+    cachedChapter?.verses?.length &&
+    cachedChapter.versionId === normalizedId &&
+    cachedChapter.bookId === bookId &&
+    cachedChapter.chapter === chapter
+  ) {
     chapterMemoryCache.set(memoryKey, cachedChapter.verses);
     return cachedChapter.verses;
   }
+  if (!rawTranslationId) return null;
   try {
     const verses = await downloadHelloaoChapter(rawTranslationId, bookId, chapter, normalizedId);
     if (verses.length > 0) {
       chapterMemoryCache.set(memoryKey, verses);
-      if (localFile) {
-        const book = resolveBookRef(localFile, bookId);
-        if (book) {
-          book.chapters[String(chapter)] = verses;
-        }
-      }
       return verses;
     }
   } catch {
-    // On-demand fetch failed — redirect/clamp handling below decides next.
+    // Return a recoverable error to the caller. Never guess a different reference.
   }
   return null;
 }
@@ -2412,11 +2598,7 @@ async function fetchChapterVerses(
  * helloao fetch, cached for next time. The bundled id never touches the
  * network.
  *
- * Partial versions never fail on a missing request: a book the version does
- * not carry redirects to the FIRST available book (e.g. 40 → Matthew on
- * NT-only translations) and an overcounted chapter clamps back to 1. The
- * returned `actualBookId` / `actualChapter` tell callers what was
- * actually served so the reader UI can re-sync its state.
+ * An unavailable reference must never silently return different scripture.
  */
 export async function loadChapterVerses(
   versionId: string,
@@ -2430,7 +2612,12 @@ export async function loadChapterVerses(
   const bundledMemoryKey = chapterMemoryKey(normalizedId, bookRef, chapter);
   const bundledMemory = chapterMemoryCache.get(bundledMemoryKey);
   if (bundledMemory && bundledMemory.length > 0) {
-    return { verses: bundledMemory, actualBookId: bookRef, actualChapter: chapter, versionId: normalizedId };
+    return {
+      verses: bundledMemory,
+      actualBookId: bookRef,
+      actualChapter: chapter,
+      versionId: normalizedId,
+    };
   }
 
   // The bundled Tamil BSI stays in memory after its first read, so chapter
@@ -2438,84 +2625,57 @@ export async function loadChapterVerses(
   // NOTE (FIX 3): the bundled BSI is ONLY ever served when the request asks
   // for the bundled id itself — no other version may fall back to it.
   if (normalizedId === TAMIL_BSI_ID) {
-    const chapterVerses = extractChapterVerses(getCachedTamilBsi(), bookRef, chapter);
+    const chapterVerses = normalizedTamilBsi
+      ? []
+      : extractChapterVerses(getCachedTamilBsi(), bookRef, chapter);
     if (chapterVerses.length > 0) {
       chapterMemoryCache.set(bundledMemoryKey, chapterVerses);
-      return { verses: chapterVerses, actualBookId: bookRef, actualChapter: chapter, versionId: normalizedId };
+      return {
+        verses: chapterVerses,
+        actualBookId: bookRef,
+        actualChapter: chapter,
+        versionId: normalizedId,
+      };
     }
-    const bundled = versesIn(getBundledTamilBsi(), bookRef, chapter);
+    const bible = await readLocalBibleFile(normalizedId);
+    const bundled = bible ? versesIn(bible, bookRef, chapter) : null;
     if (bundled && bundled.verses.length > 0) {
       chapterMemoryCache.set(bundledMemoryKey, bundled.verses);
-      return { verses: bundled.verses, actualBookId: bundled.book.id, actualChapter: chapter, versionId: normalizedId };
+      return {
+        verses: bundled.verses,
+        actualBookId: bundled.book.id,
+        actualChapter: chapter,
+        versionId: normalizedId,
+      };
     }
     throw new Error('This chapter is not available in the selected Bible.');
   }
 
   const localFile = await readLocalBibleFile(normalizedId);
-  const directBookId = localFile ? (resolveBookRef(localFile, bookRef)?.id ?? bookRef) : bookRef;
+  const directBookId = bookRef;
+  if (localFile && !findBook(localFile, bookRef))
+    throw new Error('This translation does not include this book. Choose another book or version.');
+  const source = findDefaultVersion(normalizedId);
   const rawTranslationId =
-    findDefaultVersion(normalizedId)?.helloaoTranslationId ||
-    findDefaultVersion(versionId)?.helloaoTranslationId ||
-    normalizedId;
+    source?.helloaoTranslationId ?? (source?.source === 'json' ? '' : normalizedId);
 
   const direct = await fetchChapterVerses(
-    normalizedId, localFile, rawTranslationId, directBookId, chapter,
+    normalizedId,
+    localFile,
+    rawTranslationId,
+    directBookId,
+    chapter,
   );
   if (direct) {
-    return { verses: direct, actualBookId: directBookId, actualChapter: chapter, versionId: normalizedId };
+    return {
+      verses: direct,
+      actualBookId: directBookId,
+      actualChapter: chapter,
+      versionId: normalizedId,
+    };
   }
 
-  // The requested book or chapter may not exist in a partial version (NT-only
-  // translation, single-book download, ...). Redirect to the first available
-  // book and clamp an overcounted chapter back to chapter 1.
-  const coverage = await getVersionCoverage(normalizedId);
-  let effectiveBookId = directBookId;
-  let effectiveChapter = chapter;
-  let redirected = false;
-
-  if (
-    !coverage.complete &&
-    coverage.bookIds.length > 0 &&
-    !coverage.bookIds.includes(directBookId)
-  ) {
-    effectiveBookId = Math.min(...coverage.bookIds);
-    redirected = true;
-  }
-
-  const canonChapters = BIBLE_BOOKS.find((book) => book.id === effectiveBookId)?.chaptersCount ?? 0;
-  const localMax = localFile ? maxChapterInLocalBook(findBook(localFile, effectiveBookId)) : 0;
-  const effectiveMax = Math.max(
-    coverage.chapterCounts[effectiveBookId] ?? 0,
-    canonChapters,
-    localMax,
-  );
-  if (
-    effectiveMax > 0 &&
-    !(Number.isInteger(effectiveChapter) && effectiveChapter >= 1 && effectiveChapter <= effectiveMax)
-  ) {
-    effectiveChapter = 1;
-    redirected = true;
-  }
-
-  if (redirected) {
-    const fallback = await fetchChapterVerses(
-      normalizedId, localFile, rawTranslationId, effectiveBookId, effectiveChapter,
-    );
-    if (fallback) {
-      const finalBookId = localFile
-        ? (resolveBookRef(localFile, effectiveBookId)?.id ?? effectiveBookId)
-        : effectiveBookId;
-      return {
-        verses: fallback,
-        actualBookId: finalBookId,
-        actualChapter: effectiveChapter,
-        // `versionId` always stays the REQUESTED version — a redirect never
-        // swaps a partial version for the bundled Tamil BSI.
-        versionId: normalizedId,
-      };
-    }
-  }
-
+  // The reader offers an explicit choice of another passage or translation.
   throw new Error('This chapter is not available in the selected Bible.');
 }
 
@@ -2525,9 +2685,7 @@ export async function loadChapterVerses(
 
 export async function getActiveVersionId(): Promise<string> {
   try {
-    return normalizeVersionId(
-      (await AsyncStorage.getItem(ACTIVE_VERSION_KEY)) ?? BUNDLED_VERSION_ID,
-    );
+    return normalizeVersionId((await AsyncStorage.getItem(ACTIVE_VERSION_KEY)) ?? BUNDLED_VERSION_ID);
   } catch {
     return normalizeVersionId(BUNDLED_VERSION_ID);
   }
@@ -2597,10 +2755,7 @@ const chapterVerseCountsCache = new Map<string, number[]>();
  * progress weighting in the Progress tab; chapters missing from the file fall
  * back to 0 and callers degrade to whole-chapter bookkeeping.
  */
-export async function getBookChapterVerseCounts(
-  versionId: string,
-  bookId: number,
-): Promise<number[]> {
+export async function getBookChapterVerseCounts(versionId: string, bookId: number): Promise<number[]> {
   const normalized = normalizeVersionId(versionId);
   const cacheKey = `${normalized}:${bookId}`;
   const cached = chapterVerseCountsCache.get(cacheKey);
@@ -2614,8 +2769,9 @@ export async function getBookChapterVerseCounts(
         (max, key) => Math.max(max, Number(key) || 0),
         0,
       );
-      counts = Array.from({ length: Math.max(maxChapter, 0) }, (_, index) =>
-        book.chapters[String(index + 1)]?.length ?? 0,
+      counts = Array.from(
+        { length: Math.max(maxChapter, 0) },
+        (_, index) => book.chapters[String(index + 1)]?.length ?? 0,
       );
     }
   } catch {
@@ -2629,13 +2785,15 @@ export async function getDownloadedVersionIds(): Promise<string[]> {
   try {
     const entries = await FileSystem.readDirectoryAsync(biblesDirectoryPath());
     return entries
-      .filter((name) =>
-        name.endsWith('.json') &&
-        !name.startsWith('_') &&          // `_catalog_cache.json` is not a Bible
-        !name.startsWith('.') &&          // hidden/OS files are not Bibles
-        !name.toLowerCase().includes('cache') && // legacy cache copies excluded
-        !name.includes('.chapter.') &&    // per-chapter payload caches excluded
-        !name.endsWith('.partial.json'))  // in-flight downloads excluded
+      .filter(
+        (name) =>
+          name.endsWith('.json') &&
+          !name.startsWith('_') && // `_catalog_cache.json` is not a Bible
+          !name.startsWith('.') && // hidden/OS files are not Bibles
+          !name.toLowerCase().includes('cache') && // legacy cache copies excluded
+          !name.includes('.chapter.') && // per-chapter payload caches excluded
+          !name.endsWith('.partial.json'),
+      ) // in-flight downloads excluded
       .map((name) => name.slice(0, -5));
   } catch {
     return [];
@@ -2664,7 +2822,7 @@ export async function deleteBibleVersion(versionId: string): Promise<void> {
   } catch {
     // Failure to enumerate only matters when the dir itself is gone.
   }
-  parsedBiblesCache.delete(normalizedId);
+  clearVersionCaches(normalizedId);
   customBookNamesCache.delete(normalizedId);
   versionBooksByIdCache.delete(normalizedId);
   versionCoverageCache.delete(normalizedId);
@@ -2806,8 +2964,7 @@ async function buildRepairedVersionMeta(meta: BibleVersionMeta): Promise<BibleVe
       const online = await loadCachedOnlineCatalog();
       const match = online.find(
         (version) =>
-          version.id === searchedId ||
-          version.id.trim().toLowerCase() === searchedId.toLowerCase(),
+          version.id === searchedId || version.id.trim().toLowerCase() === searchedId.toLowerCase(),
       );
       if (match) {
         name = match.name;
@@ -2845,10 +3002,7 @@ async function buildRepairedVersionMeta(meta: BibleVersionMeta): Promise<BibleVe
  * render from this so their lists always match reality.
  */
 export async function getInstalledVersions(): Promise<BibleVersionMeta[]> {
-  const [entries, diskIds] = await Promise.all([
-    readInstalledRegistry(),
-    getDownloadedVersionIds(),
-  ]);
+  const [entries, diskIds] = await Promise.all([readInstalledRegistry(), getDownloadedVersionIds()]);
 
   const verified: BibleVersionMeta[] = [];
   const seenIds = new Set<string>();
@@ -2956,7 +3110,10 @@ async function readVersionSummary(rawId: string): Promise<DownloadedVersionSumma
       versionName: pickHumanVersionName(knownMeta?.name, local.versionName),
       shortName: knownMeta?.shortName || local.versionName || versionId,
       englishName: knownMeta?.name || local.versionName || versionId,
-      languageName: languageDisplayLabel(local.language || fallback.languageName, local.languageCode || fallback.languageCode),
+      languageName: languageDisplayLabel(
+        local.language || fallback.languageName,
+        local.languageCode || fallback.languageCode,
+      ),
       languageCode: local.languageCode || fallback.languageCode,
       isBundledStyle: false,
     };
@@ -3046,4 +3203,35 @@ export function searchDownloadedVersionsFuzzy(
  */
 export async function getActiveVersionSummary(): Promise<DownloadedVersionSummary> {
   return readVersionSummary(await getActiveVersionId());
+}
+
+// Inspect only app-owned Bible files. Never count a journal or a backup as disposable.
+export async function bibleStorage(versions: BibleVersionMeta[]) {
+  const dir = await ensureBiblesDirectory();
+  const files = await FileSystem.readDirectoryAsync(dir);
+  const sizes: Record<string, number> = {};
+  for (const meta of versions) {
+    const stem = safeFileStem(meta.id);
+    let size = 0;
+    for (const file of files.filter((n) => n === stem + '.json' || n.startsWith(stem + '.chapter.'))) {
+      const info = await FileSystem.getInfoAsync(dir + file);
+      if (info.exists) size += info.size;
+    }
+    sizes[meta.id] = size;
+  }
+  return sizes;
+}
+export async function removeBundledDuplicate() {
+  const path = bibleFilePath(TAMIL_BSI_ID);
+  const original = assertValidTamilBsi(getBundledTamilBsi(), 'bundled Bible');
+  const copy = await readJsonFile<unknown>(path);
+  if (!copy) return;
+  const local = normalizeAnyBiblePayload(TAMIL_BSI_ID, copy);
+  if (
+    !local ||
+    JSON.stringify(tamilBsiDiskPayload(original)) !== JSON.stringify(tamilBsiDiskPayload(local))
+  ) {
+    throw Error('This file differs from the included Tamil Bible. It was kept.');
+  }
+  await FileSystem.deleteAsync(path, { idempotent: true });
 }

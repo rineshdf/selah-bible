@@ -1,71 +1,27 @@
-/**
- * Tab 2: Date-sorted highlights.
- *
- * Loads every row from the `highlights` table (created_date DESC, id DESC).
- * A top bar carries the Sun/Moon theme toggle, a color filter row, and a
- * date filter bar powered by the PremiumCalendarModal (year selector + a
- * one-tap "All Dates" reset). Highlights group under human date headers and
- * every verse carries a day-wise serial number badge (1. 2. 3. ...) plus a
- * `Language • Version` pill resolved from the on-device version registry.
- * Rows can be deleted (with confirmation) or tapped to open the full chapter
- * in a full-screen reader (auto-scrolled to the highlighted verse).
- * `EmptyHighlightsSvg` shows when nothing matches.
- */
-
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  FlatList,
-  LayoutAnimation,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  SectionList,
-  StatusBar,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { useState, useMemo, useEffect, useCallback, useRef, memo } from 'react';
+import { Text, TextInput, Alert, Pressable, SectionList, View, StyleSheet } from 'react-native';
+import { Glyph, kit } from '@/components/FieldKit';
+import SavedPassage from '@/components/SavedPassage';
+import { scriptureFont } from '@/components/ScriptureLine';
+import { isRtlVersionMeta } from '@/constants/books';
 import { useFocusEffect } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '@/constants/ThemeContext';
-import { HIGHLIGHT_COLORS, getHighlightStyle, type AppTheme } from '@/constants/colors';
+import { tones, HIGHLIGHT_COLORS, getHighlightStyle } from '@/constants/colors';
 import { deleteHighlight, getAllHighlights, type HighlightRow } from '@/db/database';
-import SerialBadge from '@/components/SerialBadge';
-import { ScalePressable } from '@/components/ScalePressable';
 import {
   DEFAULT_TAMIL_BSI_META,
   TAMIL_BSI_ID,
-  downloadBibleVersion,
   getInstalledVersions,
   getVersionBookNames,
-  isVersionDownloaded,
-  loadChapterVerses,
   normalizeVersionId,
   type BibleVersionMeta,
-  type ChapterVerse,
 } from '@/db/bibleLoader';
-import {
-  DEFAULT_VERSIONS,
-  getMergedCatalogVersions,
-  languageDisplayLabel,
-} from '@/constants/versionCatalog';
-import {
-  BIBLE_BOOKS,
-  getLocalizedBookName,
-  type BookLanguageVersionMeta,
-} from '@/constants/books';
+import { DEFAULT_VERSIONS, languageDisplayLabel } from '@/constants/versionCatalog';
+import { BIBLE_BOOKS, getLocalizedBookName, type BookLanguageVersionMeta } from '@/constants/books';
 import AppHeader from '@/components/AppHeader';
-import AnimatedCard from '@/components/AnimatedCard';
 import PremiumCalendarModal, { todayIsoDate } from '@/components/PremiumCalendarModal';
-import { CalendarSvg, EmptyHighlightsSvg } from '@/components/SvgIcons';
 
-const MONTH_NAMES = [
-  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-];
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** 'YYYY-MM-DD' minus/plus N days, keeping the same local calendar. */
 function isoDateShifted(iso: string, days: number): string {
@@ -81,9 +37,10 @@ function dateHeaderLabel(isoDate: string): string {
   const today = todayIsoDate();
   const parts = isoDate.split('-');
   const monthIndex = Number(parts[1]) - 1;
-  const formatted = monthIndex >= 0 && monthIndex <= 11
-    ? `${MONTH_NAMES[monthIndex]} ${Number(parts[2])}, ${parts[0]}`
-    : isoDate;
+  const formatted =
+    monthIndex >= 0 && monthIndex <= 11
+      ? `${MONTH_NAMES[monthIndex]} ${Number(parts[2])}, ${parts[0]}`
+      : isoDate;
   if (isoDate === today) return `Today — ${formatted}`;
   if (isoDate === isoDateShifted(today, -1)) return `Yesterday — ${formatted}`;
   return formatted;
@@ -170,183 +127,86 @@ function identityFromRawKey(rawKey: string): VersionIdentity {
   };
 }
 
-interface HighlightCardProps {
-  /** One `{ row, serial }` datum from the rendered SectionList section. */
-  item: { row: HighlightRow; serial: number };
-  styles: ReturnType<typeof makeStyles>;
-  isDark: boolean;
-  /** Row-body surface color from the active theme (primitive prop). */
-  surfaceColor: string;
-  /** Stable helpers resolved once per row render inside the card. */
-  identityFor: (row: HighlightRow) => VersionIdentity;
-  labelFor: (row: HighlightRow | null) => string;
-  onPress: (row: HighlightRow) => void;
-  onDelete: (row: HighlightRow) => void;
-}
-
-/**
- * Memoized highlight card: every prop except `item` is a stable reference or
- * primitive, so opening the reader / editing a row only re-renders the rows
- * whose data changed instead of the whole virtualized list.
- */
-const HighlightCard = memo(function HighlightCard({
-  item,
-  styles,
-  isDark,
-  surfaceColor,
-  identityFor,
-  labelFor,
-  onPress,
-  onDelete,
-}: HighlightCardProps) {
-  const { row, serial } = item;
-  const identity = identityFor(row);
-  const bookLabel = labelFor(row);
-  // 3px left accent border in the highlight's palette color.
-  const accent = getHighlightStyle(row.color_hex, isDark);
-  return (
-    <View style={styles.rowCard}>
-      <ScalePressable
-        style={[
-          styles.rowBody,
-          {
-            backgroundColor: surfaceColor,
-            borderLeftWidth: 3,
-            borderLeftColor: accent.borderColor,
-          },
-        ]}
-        onPress={() => onPress(row)}
-        accessibilityRole="button"
-        accessibilityLabel={`Read ${bookLabel} ${row.chapter}:${row.verse} in the full chapter reader`}
-      >
-        <View style={styles.rowTopLine}>
-          <SerialBadge number={serial} color={row.color_hex} />
-          <Text style={styles.rowReference}>
-            {bookLabel} {row.chapter}:{row.verse}
-          </Text>
-          <Text style={styles.rowJumpHint}>Read →</Text>
-        </View>
-        <View style={styles.versionPill}>
-          <Text style={styles.versionPillText}>
-            {identity.pillLabel}
-          </Text>
-        </View>
-        <Text numberOfLines={3} style={styles.rowText}>
-          {row.verse_text}
-        </Text>
-      </ScalePressable>
-      <Pressable
-        style={styles.rowDelete}
-        hitSlop={8}
-        onPress={() => onDelete(row)}
-        accessibilityRole="button"
-        accessibilityLabel={`Delete highlight ${bookLabel} ${row.chapter}:${row.verse}`}
-      >
-        <Text style={styles.rowDeleteIcon}>✕</Text>
-      </Pressable>
-    </View>
-  );
-});
-
-interface ReaderVerseProps {
-  verseNumber: number;
-  verseText: string;
-  highlightBg: string | null;
-  highlightBorder: string | null;
-  highlightText: string | null;
-  isTarget: boolean;
-  isDark: boolean;
-  styles: ReturnType<typeof makeStyles>;
-}
-
-/**
- * Reader chapter row — memoized on primitives so long chapters scroll fast.
- * FIX 1: unhighlighted verses render with explicit slates (light `#F1F5F9`
- * text on dark, deep `#0F172A` on light) instead of the raw default, which is
- * pitch black and invisible on the dark reader background.
- */
-const ReaderVerseRow = memo(function ReaderVerseRow({
-  verseNumber,
-  verseText,
-  highlightBg,
-  highlightBorder,
-  highlightText,
-  isTarget,
-  isDark,
-  styles,
-}: ReaderVerseProps) {
-  // Plain-verse palette (FIX 1): never black in Dark Mode.
-  const baseTextColor = isDark ? '#F1F5F9' : '#0F172A';
-  const numberBadgeColor = isDark ? '#94A3B8' : '#475569';
-  const numberBadgeBg = isDark ? '#1E293B' : '#F1F5F9';
+const SavedRow = memo(function SavedRow({
+  row,
+  book,
+  version,
+  rtl,
+  open,
+  remove,
+}: {
+  row: HighlightRow;
+  book: string;
+  version: string;
+  rtl: boolean;
+  open: (row: HighlightRow) => void;
+  remove: (row: HighlightRow) => void;
+}) {
+  const { theme: t } = useAppTheme();
+  const color = getHighlightStyle(row.color_hex, t.isDark).borderColor;
+  const reference = `${book} ${row.chapter}:${row.verse}`;
   return (
     <View
-      style={[
-        styles.readerVerse,
-        highlightBg ? { backgroundColor: highlightBg } : null,
-        highlightBorder ? { borderLeftWidth: 3, borderLeftColor: highlightBorder } : null,
-        isTarget ? styles.readerVerseTarget : null,
-        isTarget && isDark ? styles.readerVerseTargetDark : null,
-      ]}
+      style={{
+        borderBottomColor: t.border,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        paddingTop: 18,
+        paddingBottom: 7,
+      }}
     >
-      <View
-        style={[
-          styles.readerVerseNumberBadge,
-          { backgroundColor: highlightBg ?? numberBadgeBg },
-        ]}
+      <Pressable
+        onPress={() => open(row)}
+        accessibilityRole="button"
+        accessibilityLabel={`Read ${reference} with chapter access`}
+        style={{ gap: 10 }}
       >
-        <Text
-          style={[
-            styles.readerVerseNumber,
-            { color: highlightBorder ?? numberBadgeColor },
-          ]}
-        >
-          {verseNumber}
-        </Text>
-      </View>
-      <Text
-        style={[styles.readerVerseText, { color: highlightText ?? baseTextColor }]}
-      >
-        {verseText}
-      </Text>
-      {isTarget ? (
-        <View style={[styles.readerTargetPill, isDark ? styles.readerTargetPillDark : null]}>
-          <Text style={styles.readerTargetPillText}>★ Highlighted Verse</Text>
+        <View style={kit.row}>
+          <Glyph name="mark" color={color} size={18} active />
+          <Text style={{ flex: 1, fontWeight: '700', color: t.text, fontSize: 18 }}>{reference}</Text>
+          <Text style={{ fontWeight: '600', color, fontSize: 15 }}>Read</Text>
+          <Glyph name="next" size={16} color={color} />
         </View>
-      ) : null}
+        <Text
+          numberOfLines={4}
+          style={{
+            color: t.text,
+            fontSize: 19,
+            fontFamily: scriptureFont,
+            lineHeight: 30,
+            textAlign: rtl ? 'right' : 'left',
+            writingDirection: rtl ? 'rtl' : 'ltr',
+          }}
+        >
+          {row.verse_text}
+        </Text>
+      </Pressable>
+      <View style={[kit.row, { minHeight: 44 }]}>
+        <Text style={{ flex: 1, color: t.textMuted, fontSize: 13 }} numberOfLines={1}>
+          {version}
+        </Text>
+        <Pressable
+          accessibilityLabel={`Delete highlight ${reference}`}
+          accessibilityRole="button"
+          style={[kit.tap, { alignItems: 'flex-end' }]}
+          onPress={() => remove(row)}
+        >
+          <Glyph name="trash" size={18} color={t.textMuted} />
+        </Pressable>
+      </View>
     </View>
   );
 });
-
 export default function HighlightsScreen() {
   const { theme } = useAppTheme();
-  const styles = useMemo(() => makeStyles(theme), [theme]);
-  const insets = useSafeAreaInsets();
-  /** Shared top inset for edge-to-edge full-screen modals (status bar +
-   *  notch), with a 36px floor so headers always clear the cutout. */
-  const topModalInset = Math.max(
-    insets.top,
-    Platform.OS === 'android' ? (StatusBar.currentHeight ?? 36) : 0,
-    36,
-  );
-
+  const accent = tones(theme.isDark).red;
   const [highlights, setHighlights] = useState<HighlightRow[]>([]);
   const [installedMetas, setInstalledMetas] = useState<BibleVersionMeta[]>([]);
+  const [query, setQuery] = useState('');
   const [filterColorHex, setFilterColorHex] = useState<string | null>(null);
   /** null = All Dates; otherwise a 'YYYY-MM-DD' filter. */
   const [filterDate, setFilterDate] = useState<string | null>(null);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [contextHighlight, setContextHighlight] = useState<HighlightRow | null>(null);
-  const [contextVerses, setContextVerses] = useState<ChapterVerse[]>([]);
-  const [contextIdentity, setContextIdentity] = useState<VersionIdentity | null>(null);
-  const [contextLoading, setContextLoading] = useState(false);
-  const [contextError, setContextError] = useState<string | null>(null);
-  const [contextProgress, setContextProgress] = useState<number | null>(null);
-  const [contextAvailable, setContextAvailable] = useState(false);
-
-  /** Reader chapter list — drives scrollToIndex for the highlighted verse. */
-  const chapterListRef = useRef<FlatList<ChapterVerse> | null>(null);
-
   const reload = useCallback(() => {
     setHighlights(getAllHighlights());
     void getInstalledVersions()
@@ -368,12 +228,7 @@ export default function HighlightsScreen() {
    */
   const versionIdentities = useMemo<VersionIdentity[]>(() => {
     const identities: VersionIdentity[] = [];
-    const pushIdentity = (
-      id: string,
-      name: string,
-      shortName: string,
-      languageLabel: string,
-    ) => {
+    const pushIdentity = (id: string, name: string, shortName: string, languageLabel: string) => {
       const normalized = normalizeVersionId(id) || id;
       if (identities.some((identity) => identity.id === normalized)) return;
       identities.push({
@@ -411,10 +266,11 @@ export default function HighlightsScreen() {
         // "Tamil BSI"; derive its own label instead.
         return identityFromRawKey(row.version_key);
       }
-      const byHash = versionIdentities.find((identity) => (
-        numericVersionId(identity.id) === row.version_id ||
-        numericVersionId(identity.id.trim().toLowerCase()) === row.version_id
-      ));
+      const byHash = versionIdentities.find(
+        (identity) =>
+          numericVersionId(identity.id) === row.version_id ||
+          numericVersionId(identity.id.trim().toLowerCase()) === row.version_id,
+      );
       return byHash ?? FALLBACK_IDENTITY;
     },
     [versionIdentities],
@@ -430,10 +286,11 @@ export default function HighlightsScreen() {
       if (row.version_key) {
         return normalizeVersionId(row.version_key) || row.version_key;
       }
-      const byHash = versionIdentities.find((identity) => (
-        numericVersionId(identity.id) === row.version_id ||
-        numericVersionId(identity.id.trim().toLowerCase()) === row.version_id
-      ));
+      const byHash = versionIdentities.find(
+        (identity) =>
+          numericVersionId(identity.id) === row.version_id ||
+          numericVersionId(identity.id.trim().toLowerCase()) === row.version_id,
+      );
       return byHash?.id ?? TAMIL_BSI_ID;
     },
     [versionIdentities],
@@ -516,27 +373,26 @@ export default function HighlightsScreen() {
     },
     [customBookNames, resolveRowVersionId, versionMetaForRow],
   );
-  const applyColorFilter = useCallback(
-    (hex: string | null) => {
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      setFilterColorHex(hex);
-    },
-    [setFilterColorHex],
+  const filtered = useMemo(
+    () =>
+      highlights.filter(
+        (row) =>
+          [
+            row.book_name,
+            localizedBookNameFor(row),
+            identityForRow(row).shortName,
+            row.verse_text,
+            `${row.chapter}:${row.verse}`,
+          ]
+            .join(' ')
+            .toLowerCase()
+            .includes(query.trim().toLowerCase()) &&
+          (filterColorHex === null ||
+            getHighlightStyle(row.color_hex, true).borderColor === filterColorHex) &&
+          (filterDate === null || row.created_date === filterDate),
+      ),
+    [query, filterColorHex, filterDate, highlights, localizedBookNameFor, identityForRow],
   );
-
-  /** Apply the date filter with a smooth native layout transition. */
-  const applyDateFilter = useCallback(
-    (iso: string | null) => {
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      setFilterDate(iso);
-    },
-    [setFilterDate],
-  );
-
-  const filtered = useMemo(() => highlights.filter((row) => (
-    (filterColorHex === null || row.color_hex === filterColorHex) &&
-    (filterDate === null || row.created_date === filterDate)
-  )), [filterColorHex, filterDate, highlights]);
 
   const sections = useMemo(() => groupByDate(filtered), [filtered]);
 
@@ -550,6 +406,7 @@ export default function HighlightsScreen() {
     if (!contextHighlight) return rows;
     for (const row of highlights) {
       if (
+        resolveRowVersionId(row) === resolveRowVersionId(contextHighlight) &&
         row.book_id === contextHighlight.book_id &&
         row.chapter === contextHighlight.chapter &&
         row.created_date === contextHighlight.created_date
@@ -558,642 +415,225 @@ export default function HighlightsScreen() {
       }
     }
     return rows;
-  }, [contextHighlight, highlights]);
-
-  const handleJumpToVerse = useCallback(async (row: HighlightRow) => {
-    const identity = identityForRow(row);
-    setContextHighlight(row);
-    setContextVerses([]);
-    setContextError(null);
-    setContextIdentity(identity);
-    setContextLoading(true);
-    const resolvedVersionId = row.version_key || identity.id || TAMIL_BSI_ID;
-    const resolvedId = normalizeVersionId(resolvedVersionId);
-    try {
-      const installed = await isVersionDownloaded(resolvedId);
-      if (installed) {
-        setContextAvailable(true);
-        // Partial versions redirect missing books/chapters — the reader shows
-        // exactly what the version actually serves.
-        const loaded = await loadChapterVerses(resolvedId, row.book_id, row.chapter);
-        setContextVerses(loaded.verses);
-      } else {
-        setContextAvailable(false);
-        setContextError('This Bible version is not on this device. Download it to read the full chapter.');
-      }
-    } catch (error) {
-      setContextAvailable(false);
-      setContextError(
-        error instanceof Error
-          ? error.message
-          : 'Could not open this chapter.',
-      );
-    } finally {
-      setContextLoading(false);
-    }
-  }, [identityForRow]);
-
-  /** Once the reader is ready, scroll the highlighted verse into view (22% from top). */
-  useEffect(() => {
-    if (!contextHighlight || !contextAvailable || contextVerses.length === 0) return;
-    const index = contextVerses.findIndex((verse) => verse.verse === contextHighlight.verse);
-    if (index < 0) return;
-    const timer = setTimeout(() => {
-      try {
-        chapterListRef.current?.scrollToIndex({ index, viewPosition: 0.22, animated: false });
-      } catch {
-        // Estimation failures are non-fatal: the chapter itself is open.
-      }
-    }, 150);
-    return () => clearTimeout(timer);
-  }, [contextAvailable, contextHighlight, contextVerses]);
-
-  /** FlatList frame-estimation fallback: land near the verse, then let the
-   *  effect retry positioning when the target row finishes measuring. */
-  const handleScrollToIndexFailed = useCallback(
-    (info: { index: number; averageItemLength: number }) => {
-      chapterListRef.current?.scrollToOffset({
-        offset: Math.max(0, info.index * info.averageItemLength),
-        animated: false,
-      });
-    },
-    [],
-  );
-
-  const handleRedownloadContext = useCallback(async () => {
-    if (!contextHighlight) return;
-    const identity = contextIdentity ?? FALLBACK_IDENTITY;
-    let version = DEFAULT_VERSIONS.find((item) => normalizeVersionId(item.id) === identity.id);
-    if (!version && contextHighlight.version_key) {
-      try {
-        const merged = await getMergedCatalogVersions();
-        version = merged.find(
-          (item) => normalizeVersionId(item.id) === normalizeVersionId(contextHighlight.version_key),
-        );
-      } catch {
-        // Keep the message below if the catalog is unreachable.
-      }
-    }
-    if (!version) {
-      setContextError('This Bible version is not available to download.');
-      return;
-    }
-    setContextProgress(0);
-    try {
-      await downloadBibleVersion(version, (event) => setContextProgress(event.percent));
-      const loaded = await loadChapterVerses(identity.id, contextHighlight.book_id, contextHighlight.chapter);
-      setContextVerses(loaded.verses);
-      setContextAvailable(true);
-      setContextError(null);
-    } catch (error) {
-      setContextError(error instanceof Error ? error.message : 'Download failed. Try again.');
-    } finally {
-      setContextProgress(null);
-    }
-  }, [contextHighlight, contextIdentity]);
-
-  const handleDelete = useCallback((row: HighlightRow) => {
-    Alert.alert(
-      'Delete highlight?',
-      `${localizedBookNameFor(row)} ${row.chapter}:${row.verse}`,
-      [
+  }, [contextHighlight, highlights, resolveRowVersionId]);
+  const handleDelete = useCallback(
+    (row: HighlightRow) => {
+      Alert.alert('Delete highlight?', `${localizedBookNameFor(row)} ${row.chapter}:${row.verse}`, [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Delete',
           style: 'destructive',
           onPress: () => {
-            LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
             deleteHighlight(row.id);
             setHighlights((previous) => previous.filter((item) => item.id !== row.id));
           },
         },
-      ],
-    );
-  }, [localizedBookNameFor]);
-
-  /** Rows feed the memoized `HighlightCard`; all callback props stay stable. */
-  const renderHighlightRow = useCallback(
-    ({ item }: { item: { row: HighlightRow; serial: number } }) => (
-      <HighlightCard
-        item={item}
-        styles={styles}
-        isDark={theme.isDark}
-        surfaceColor={theme.surface}
-        identityFor={identityForRow}
-        labelFor={localizedBookNameFor}
-        onPress={handleJumpToVerse}
-        onDelete={handleDelete}
-      />
-    ),
-    [handleDelete, handleJumpToVerse, identityForRow, localizedBookNameFor, styles, theme.isDark, theme.surface],
+      ]);
+    },
+    [localizedBookNameFor],
   );
 
-  /** Stable date-group header so SectionList never re-aligns rows needlessly. */
-  const renderSectionHeader = useCallback(
-    ({ section }: { section: { title: string } }) => (
-      <Text style={styles.sectionHeader}>{section.title}</Text>
-    ),
-    [styles],
-  );
-
-  /** Stable row keys for the SectionList reconciliation. */
-  const highlightKey = useCallback((item: { row: HighlightRow }) => `${item.row.id}`, []);
-
+  const close = useCallback(() => setContextHighlight(null), []);
+  const selected = contextHighlight
+    ? filtered.findIndex(
+        (r) =>
+          r.id === contextHighlight.id &&
+          r.book_id === contextHighlight.book_id &&
+          r.chapter === contextHighlight.chapter &&
+          r.verse === contextHighlight.verse &&
+          r.version_id === contextHighlight.version_id,
+      )
+    : -1;
+  const current = filtered[selected];
+  const hasFilter = !!(query || filterColorHex || filterDate);
+  const rtlFor = (row: HighlightRow) => isRtlVersionMeta(versionMetaForRow(resolveRowVersionId(row)));
+  const clear = () => {
+    setQuery('');
+    setFilterDate(null);
+    setFilterColorHex(null);
+  };
   return (
-    <View style={[styles.screen, { backgroundColor: theme.background }]}>
-      {/* Compact top bar with the global theme toggle on the right */}
-      <AppHeader
-        title="Highlights"
-        right={
-          <Text style={styles.headerCount}>
-            {filtered.length} {filtered.length === 1 ? 'verse' : 'verses'}
-          </Text>
-        }
-      />
-
-      {/* Date & color filter bar */}
-      <View style={styles.filterBar}>
-        <ScalePressable
-          style={[
-            styles.dateFilterButton,
-            filterDate ? styles.dateFilterButtonActive : null,
-          ]}
-          onPress={() => setCalendarOpen(true)}
-          accessibilityRole="button"
-          accessibilityLabel="Filter highlights by date"
-        >
-          <CalendarSvg
-            size={16}
-            color={filterDate ? theme.primaryForeground : theme.primary}
-          />
-          <Text
-            numberOfLines={1}
-            style={[
-              styles.dateFilterText,
-              filterDate ? styles.dateFilterTextActive : null,
-            ]}
-          >
-            {filterDate ?? 'All Dates'}
-          </Text>
-        </ScalePressable>
-        {filterDate ? (
-          <ScalePressable
-            style={styles.allDatesButton}
-            onPress={() => applyDateFilter(null)}
-            accessibilityRole="button"
-            accessibilityLabel="Show all dates"
-          >
-            <Text style={styles.allDatesText}>All Dates</Text>
-          </ScalePressable>
-        ) : null}
-        <View style={styles.filterControls}>
-          {HIGHLIGHT_COLORS.map((color) => {
-            const active = filterColorHex === color.hex;
-            return (
-              <ScalePressable
-                key={color.key}
-                style={[
-                  styles.filterColorDot,
-                  { backgroundColor: color.hex },
-                  active ? styles.filterColorDotActive : null,
-                ]}
-                onPress={() => applyColorFilter(active ? null : color.hex)}
-                accessibilityRole="button"
-                accessibilityLabel={`Filter by ${color.englishName} highlights`}
-              />
-            );
-          })}
-        </View>
-      </View>
-
-      <SectionList
-        style={styles.sectionList}
-        contentContainerStyle={styles.sectionListContent}
-        sections={sections}
-        keyExtractor={highlightKey}
-        renderItem={renderHighlightRow}
-        renderSectionHeader={renderSectionHeader}
-        initialNumToRender={15}
-        maxToRenderPerBatch={15}
-        windowSize={5}
-        removeClippedSubviews={Platform.OS === 'android'}
-        ListEmptyComponent={
-          <AnimatedCard>
-            <View style={styles.emptyCard}>
-              <EmptyHighlightsSvg size={72} color={theme.textMuted} />
-              <Text style={styles.emptyTitle}>
-                {filterColorHex || filterDate ? 'Nothing matches this filter' : 'No highlights yet'}
-              </Text>
-              <Text style={styles.emptyMessage}>
-                Open the Bible tab, tap a verse and pick one of the five colors
-                to save it here.
-              </Text>
-            </View>
-          </AnimatedCard>
-        }
-        stickySectionHeadersEnabled={false}
-      />
-
-      {/* Full-screen chapter reader over the highlighted verse — 100% of the
-          screen, no dead band above the header. `statusBarTranslucent={true}`
-          draws the modal edge-to-edge under the status bar; the header pad
-          (`topModalInset + 10`) clears the clock, cutout, and battery icon. */}
-      <Modal
-        visible={contextHighlight !== null}
-        animationType="slide"
-        presentationStyle="fullScreen"
-        statusBarTranslucent={true}
-        onRequestClose={() => setContextHighlight(null)}
+    <View style={{ flex: 1, backgroundColor: theme.background }}>
+      <View
+        accessibilityElementsHidden={!!current}
+        importantForAccessibility={current ? 'no-hide-descendants' : 'auto'}
+        style={{ flex: 1, width: '100%', maxWidth: 770, alignSelf: 'center' }}
       >
-        <View style={[styles.readerScreen, { backgroundColor: theme.background }]}>
-          {/* Reader header — clean, tight vertical padding (no nested wrapper
-              view above the header applies any extra paddingTop/margin). */}
-          <View
-            style={[
-              styles.readerHeader,
-              {
-                paddingTop: topModalInset + 10,
-                paddingBottom: 12,
-              },
-            ]}
-          >
-            <ScalePressable
-              style={styles.readerClose}
-              onPress={() => setContextHighlight(null)}
-              accessibilityRole="button"
-              accessibilityLabel="Close full chapter reader"
-            >
-              <Text style={styles.readerCloseText}>Close ✕</Text>
-            </ScalePressable>
-            <View style={styles.readerHeaderMeta}>
-              <Text style={styles.readerTitle}>
-                {contextHighlight
-                  ? `${localizedBookNameFor(contextHighlight)} ${contextHighlight.chapter}`
-                  : 'Chapter'}
+        <AppHeader
+          title="Saved"
+          right={
+            <View style={kit.row}>
+              <Glyph name="mark" color={accent} active size={19} />
+              <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>
+                {filtered.length} {filtered.length === 1 ? 'verse' : 'verses'}
               </Text>
-              <View style={styles.readerSubtitlePill}>
-                <Text style={styles.readerSubtitlePillText}>
-                  {contextIdentity?.fullLabel ?? contextHighlight?.version_key ?? FALLBACK_IDENTITY.fullLabel}
-                </Text>
-              </View>
             </View>
-          </View>
-
-          {contextLoading ? <ActivityIndicator style={styles.readerSpinner} size="large" color={theme.primary} /> : null}
-
-          {!contextLoading && contextError ? (
-            <ScrollView contentContainerStyle={styles.readerMessage}>
-              <Text style={styles.readerError}>{contextError}</Text>
-              {!contextAvailable && contextProgress !== null ? (
-                <View style={styles.progressTrack}>
-                  <View style={[styles.progressFill, { width: `${contextProgress}%` }]} />
-                </View>
-              ) : null}
-              {!contextAvailable && contextProgress === null ? (
-                <ScalePressable
-                  style={styles.downloadButton}
-                  onPress={() => void handleRedownloadContext()}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.downloadButtonText}>Download Bible</Text>
-                </ScalePressable>
-              ) : null}
-            </ScrollView>
-          ) : null}
-
-          {Boolean(contextAvailable && contextHighlight && !contextLoading) ? (
-            <FlatList
-              ref={chapterListRef}
-              data={contextVerses}
-              keyExtractor={(verse) => String(verse.verse)}
-              renderItem={({ item }) => {
-                // ALL verses highlighted (in any palette color) on this date
-                // in this chapter get their adaptive highlight style.
-                const chapterHighlight = contextChapterHighlights.get(item.verse);
-                const highlightStyle = chapterHighlight
-                  ? getHighlightStyle(chapterHighlight.color_hex, theme.isDark)
-                  : null;
-                return (
-                  <ReaderVerseRow
-                    verseNumber={item.verse}
-                    verseText={item.text}
-                    highlightBg={highlightStyle?.backgroundColor ?? null}
-                    highlightBorder={highlightStyle?.borderColor ?? null}
-                    highlightText={highlightStyle?.textColor ?? null}
-                    isTarget={contextHighlight ? item.verse === contextHighlight.verse : false}
-                    isDark={theme.isDark}
-                    styles={styles}
-                  />
-                );
-              }}
-              extraData={`${contextHighlight?.verse ?? 0}|${theme.isDark}`}
-              contentContainerStyle={styles.readerVerses}
-              onScrollToIndexFailed={handleScrollToIndexFailed}
-              initialNumToRender={12}
-              maxToRenderPerBatch={12}
-              windowSize={7}
-            />
-          ) : null}
+          }
+        />
+        <View
+          style={[
+            kit.row,
+            {
+              backgroundColor: theme.surfaceMuted,
+              borderRadius: 18,
+              paddingHorizontal: 13,
+              marginHorizontal: 18,
+            },
+          ]}
+        >
+          <Glyph name="search" size={19} color={theme.textMuted} />
+          <TextInput
+            underlineColorAndroid="transparent"
+            style={{ flex: 1, minHeight: 46, fontSize: 16, color: theme.text }}
+            accessibilityLabel="Search saved verses"
+            value={query}
+            onChangeText={setQuery}
+            placeholderTextColor={theme.textMuted}
+            placeholder="Verse, book or translation"
+          />
+          {hasFilter && (
+            <Pressable
+              onPress={clear}
+              style={{ height: 44, justifyContent: 'center' }}
+              accessibilityLabel="Clear filters"
+              accessibilityRole="button"
+            >
+              <Text style={{ color: theme.primary }}>Clear</Text>
+            </Pressable>
+          )}
         </View>
-      </Modal>
-
+        <View
+          style={[
+            kit.row,
+            {
+              paddingHorizontal: 18,
+              paddingVertical: 6,
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+            },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Filter highlights by date"
+            onPress={() => setCalendarOpen(true)}
+            style={[kit.row, { minHeight: 44 }]}
+          >
+            <Glyph name="calendar" color={accent} size={19} />
+            <Text style={{ color: theme.text, fontSize: 15, fontWeight: '500' }}>
+              {filterDate ?? 'All dates'}
+            </Text>
+          </Pressable>
+          {filterDate && (
+            <Pressable
+              onPress={() => setFilterDate(null)}
+              accessibilityRole="button"
+              accessibilityLabel="Show all dates"
+              style={kit.tap}
+            >
+              <Glyph name="close" color={theme.textMuted} size={18} />
+            </Pressable>
+          )}
+          <View style={{ flexDirection: 'row' }}>
+            {HIGHLIGHT_COLORS.map((c) => {
+              const key = getHighlightStyle(c.hex, true).borderColor,
+                active = key === filterColorHex;
+              return (
+                <Pressable
+                  key={c.key}
+                  onPress={() => setFilterColorHex(active ? null : key)}
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={`Filter by ${c.englishName} highlights`}
+                  accessibilityRole="button"
+                  style={[kit.tap, { width: 36 }]}
+                >
+                  <View
+                    style={{
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: theme.isDark ? key : c.hex,
+                      width: active ? 27 : 19,
+                      height: active ? 27 : 19,
+                      borderRadius: 16,
+                    }}
+                  >
+                    {active && <Glyph name="check" color="#101018" size={16} active />}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+        <SectionList
+          sections={sections}
+          keyExtractor={(item) => String(item.row.id)}
+          style={{ flex: 1 }}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 30 }}
+          stickySectionHeadersEnabled={false}
+          renderSectionHeader={({ section }) => (
+            <View style={[kit.row, { marginTop: 16, marginBottom: 3 }]}>
+              <Text style={{ color: theme.textMuted, fontWeight: '600', fontSize: 14 }}>
+                {section.title}
+              </Text>
+              <View
+                style={{ height: StyleSheet.hairlineWidth, backgroundColor: theme.border, flex: 1 }}
+              />
+            </View>
+          )}
+          renderItem={({ item: { row } }) => (
+            <SavedRow
+              row={row}
+              book={localizedBookNameFor(row)}
+              version={identityForRow(row).pillLabel}
+              rtl={rtlFor(row)}
+              open={setContextHighlight}
+              remove={handleDelete}
+            />
+          )}
+          ListEmptyComponent={
+            <View style={{ paddingTop: 54, paddingHorizontal: 16, alignItems: 'center', gap: 12 }}>
+              <Glyph name="mark" size={48} color={accent} />
+              <Text style={{ color: theme.text, fontSize: 23, fontWeight: '600', textAlign: 'center' }}>
+                {hasFilter ? 'No matching verses' : 'Save a verse'}
+              </Text>
+              <Text style={[kit.body, { color: theme.textMuted, textAlign: 'center', maxWidth: 290 }]}>
+                {hasFilter
+                  ? 'Clear your filters to see all saved verses.'
+                  : 'Choose a highlight color in Read to save a verse.'}
+              </Text>
+            </View>
+          }
+        />
+      </View>
+      {current && (
+        <SavedPassage
+          key={`${resolveRowVersionId(current)}:${current.book_id}:${current.chapter}`}
+          row={current}
+          close={close}
+          book={localizedBookNameFor(current)}
+          label={identityForRow(current).shortName}
+          versionId={resolveRowVersionId(current)}
+          rtl={rtlFor(current)}
+          marks={contextChapterHighlights}
+          position={`${selected + 1} of ${filtered.length}`}
+          previous={selected > 0 ? () => setContextHighlight(filtered[selected - 1]) : undefined}
+          next={
+            selected < filtered.length - 1
+              ? () => setContextHighlight(filtered[selected + 1])
+              : undefined
+          }
+        />
+      )}
       <PremiumCalendarModal
         visible={calendarOpen}
         selectedDate={filterDate ?? todayIsoDate()}
-        onSelectDate={(iso) => applyDateFilter(iso)}
+        onSelectDate={setFilterDate}
         onClose={() => setCalendarOpen(false)}
         markedDates={highlights.map((row) => row.created_date)}
-        title="Filter Highlights by Date"
+        title="Filter by date"
       />
     </View>
   );
-}
-
-function makeStyles(theme: AppTheme) {
-  return StyleSheet.create({
-    screen: { flex: 1 },
-    headerCount: {
-      color: theme.textMuted,
-      fontSize: 12,
-      fontWeight: '600',
-    },
-    filterBar: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      paddingHorizontal: 16,
-      paddingVertical: 8,
-      backgroundColor: theme.surface,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: theme.border,
-    },
-    dateFilterButton: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      minHeight: 38,
-      borderRadius: 999,
-      borderWidth: 1,
-      borderColor: theme.primary,
-      paddingHorizontal: 14,
-      paddingVertical: 8,
-      backgroundColor: theme.surfaceMuted,
-      flexShrink: 1,
-    },
-    dateFilterButtonActive: {
-      backgroundColor: theme.primary,
-    },
-    dateFilterText: {
-      color: theme.primary,
-      fontSize: 14,
-      fontWeight: '700',
-      lineHeight: 22,
-    },
-    dateFilterTextActive: { color: theme.primaryForeground },
-    allDatesButton: {
-      minHeight: 38,
-      justifyContent: 'center',
-      borderRadius: 999,
-      borderWidth: 1,
-      borderColor: theme.border,
-      paddingHorizontal: 14,
-      paddingVertical: 8,
-    },
-    allDatesText: {
-      color: theme.textMuted,
-      fontSize: 13,
-      fontWeight: '700',
-      lineHeight: 22,
-    },
-    filterControls: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      marginLeft: 'auto',
-    },
-    filterColorDot: {
-      width: 24,
-      height: 24,
-      borderRadius: 999,
-      borderWidth: 1,
-      borderColor: theme.border,
-    },
-    filterColorDotActive: {
-      borderColor: theme.text,
-      borderWidth: 2,
-    },
-    sectionList: { flex: 1 },
-    sectionListContent: {
-      paddingHorizontal: 16,
-      paddingTop: 8,
-      paddingBottom: 32,
-    },
-    sectionHeader: {
-      color: theme.textMuted,
-      fontSize: 13,
-      fontWeight: '700',
-      lineHeight: 22,
-      paddingTop: 12,
-      paddingBottom: 6,
-    },
-    rowCard: {
-      flexDirection: 'row',
-      alignItems: 'stretch',
-      marginBottom: 8,
-      gap: 4,
-    },
-    rowBody: {
-      flex: 1,
-      borderRadius: 12,
-      borderWidth: 1,
-      borderColor: theme.border,
-      padding: 12,
-      gap: 7,
-    },
-    rowTopLine: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-    },
-    versionPill: {
-      alignSelf: 'flex-start',
-      maxWidth: '100%',
-      borderRadius: 999,
-      backgroundColor: theme.surfaceMuted,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.border,
-      paddingHorizontal: 9,
-      paddingVertical: 3,
-    },
-    versionPillText: {
-      color: theme.textMuted,
-      fontSize: 11,
-      fontWeight: '600',
-      lineHeight: 16,
-    },
-    readerScreen: { flex: 1 },
-    readerHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 12,
-      paddingHorizontal: 16,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.border,
-      backgroundColor: theme.surface,
-    },
-    readerClose: {
-      borderRadius: 999,
-      borderWidth: 1,
-      borderColor: theme.primary,
-      paddingHorizontal: 12,
-      paddingVertical: 7,
-      minHeight: 38,
-      justifyContent: 'center',
-    },
-    readerCloseText: {
-      color: theme.primary,
-      fontSize: 14,
-      fontWeight: '700',
-      lineHeight: 22,
-    },
-    readerHeaderMeta: { flex: 1, gap: 5 },
-    readerTitle: {
-      color: theme.text,
-      fontSize: 18,
-      fontWeight: '700',
-      lineHeight: 24,
-    },
-    readerSubtitlePill: {
-      alignSelf: 'flex-start',
-      maxWidth: '100%',
-      borderRadius: 999,
-      backgroundColor: theme.surfaceMuted,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.border,
-      paddingHorizontal: 9,
-      paddingVertical: 3,
-    },
-    readerSubtitlePillText: {
-      color: theme.textMuted,
-      fontSize: 11,
-      fontWeight: '600',
-      lineHeight: 16,
-    },
-    readerSpinner: { marginTop: 32 },
-    readerMessage: { padding: 20, gap: 12 },
-    readerError: { color: theme.textMuted, fontSize: 14, lineHeight: 21 },
-    downloadButton: { alignSelf: 'flex-start', borderRadius: 10, backgroundColor: theme.primary, paddingHorizontal: 16, paddingVertical: 10 },
-    downloadButtonText: { color: theme.primaryForeground, fontWeight: '700', fontSize: 14 },
-    progressTrack: { height: 8, borderRadius: 99, overflow: 'hidden', backgroundColor: theme.surfaceMuted },
-    progressFill: { height: '100%', backgroundColor: theme.primary },
-    readerVerses: {
-      paddingHorizontal: 18,
-      paddingVertical: 12,
-      paddingBottom: 48,
-      gap: 6,
-    },
-    readerVerse: {
-      flexDirection: 'row',
-      alignItems: 'flex-start',
-      gap: 10,
-      paddingVertical: 7,
-      paddingHorizontal: 8,
-      borderRadius: 8,
-      overflow: 'visible',
-    },
-    /** Target verse: 2px accent ring so it stands out from palette tints. */
-    readerVerseTarget: {
-      borderWidth: 2,
-      borderColor: theme.primary,
-      paddingVertical: 5,
-      paddingHorizontal: 6,
-    },
-    readerVerseTargetDark: { borderColor: theme.primary },
-    readerTargetPill: {
-      position: 'absolute',
-      top: -10,
-      right: 8,
-      borderRadius: 999,
-      backgroundColor: theme.primary,
-      paddingHorizontal: 8,
-      paddingVertical: 3,
-    },
-    readerTargetPillDark: { backgroundColor: theme.primary },
-    readerTargetPillText: {
-      color: theme.primaryForeground,
-      fontSize: 10,
-      fontWeight: '800',
-      letterSpacing: 0.2,
-    },
-    /** FIX 1 — verse number badge: visible in both themes on a solid capsule. */
-    readerVerseNumberBadge: {
-      minWidth: 26,
-      minHeight: 22,
-      paddingHorizontal: 6,
-      paddingVertical: 2,
-      borderRadius: 7,
-      alignItems: 'flex-end',
-      justifyContent: 'center',
-      marginTop: 6,
-    },
-    readerVerseNumber: {
-      fontSize: 12,
-      fontWeight: '800',
-      textAlign: 'right',
-    },
-    readerVerseText: {
-      flex: 1,
-      fontSize: 17,
-      lineHeight: 30,
-    },
-    rowReference: {
-      flex: 1,
-      color: theme.text,
-      fontSize: 14,
-      fontWeight: '700',
-    },
-    rowJumpHint: {
-      color: theme.primary,
-      fontSize: 12,
-      fontWeight: '600',
-    },
-    rowText: {
-      color: theme.text,
-      fontSize: 15,
-      lineHeight: 22,
-    },
-    rowDelete: {
-      width: 30,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    rowDeleteIcon: {
-      color: theme.textMuted,
-      fontSize: 14,
-      fontWeight: '600',
-    },
-    emptyCard: {
-      marginTop: 48,
-      marginHorizontal: 8,
-      alignItems: 'center',
-      gap: 10,
-      borderRadius: 12,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surface,
-      padding: 24,
-    },
-    emptyTitle: {
-      color: theme.text,
-      fontSize: 17,
-      fontWeight: '700',
-      textAlign: 'center',
-    },
-    emptyMessage: {
-      color: theme.textMuted,
-      fontSize: 14,
-      lineHeight: 20,
-      textAlign: 'center',
-    },
-  });
 }

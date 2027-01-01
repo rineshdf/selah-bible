@@ -21,11 +21,7 @@ import {
   type ReactNode,
 } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {
-  getTheme,
-  PASTEL_HIGHLIGHT_COLORS,
-  type AppTheme,
-} from '@/constants/colors';
+import { getTheme, PASTEL_HIGHLIGHT_COLORS, type AppTheme } from '@/constants/colors';
 
 export const THEME_MODE_STORAGE_KEY = '@app_theme_mode';
 
@@ -103,31 +99,26 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const setThemeMode = useCallback((mode: ThemeMode) => {
     setThemeModeState(mode);
-    void AsyncStorage
-      .setItem(THEME_MODE_STORAGE_KEY, mode)
-      .catch(() => undefined);
+    void AsyncStorage.setItem(THEME_MODE_STORAGE_KEY, mode).catch(() => undefined);
   }, []);
 
   const toggleTheme = useCallback(() => {
-    setThemeModeState((previous) => {
-      const next: ThemeMode = previous === 'dark' ? 'light' : 'dark';
-      void AsyncStorage
-        .setItem(THEME_MODE_STORAGE_KEY, next)
-        .catch(() => undefined);
-      return next;
-    });
-  }, []);
+    setThemeMode(themeMode === 'dark' ? 'light' : 'dark');
+  }, [themeMode, setThemeMode]);
 
   const theme = useMemo(() => getTheme(themeMode === 'dark'), [themeMode]);
   const colors = useMemo(() => buildColors(themeMode, theme), [theme, themeMode]);
 
-  const value = useMemo<ThemeContextValue>(() => ({
-    themeMode,
-    toggleTheme,
-    setThemeMode,
-    colors,
-    theme,
-  }), [colors, setThemeMode, theme, themeMode, toggleTheme]);
+  const value = useMemo<ThemeContextValue>(
+    () => ({
+      themeMode,
+      toggleTheme,
+      setThemeMode,
+      colors,
+      theme,
+    }),
+    [colors, setThemeMode, theme, themeMode, toggleTheme],
+  );
 
   // Render children only after the stored preference is known so screens do
   // not flash the wrong palette for a frame. `hydrated` resolves immediately

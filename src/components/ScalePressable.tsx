@@ -1,25 +1,22 @@
-/**
- * A pressable with a lightweight 100%-native-driver touch impulse:
- * scale 1→0.97→1 and highlight overlay opacity 0→0.14→0, both driven by a
- * single `Animated.Value` with `useNativeDriver: true` and `delayPressIn={0}`
- * so taps respond under 16ms. No `setState` runs inside `onPressIn`/`onPressOut`.
- * Layout flex styles are forwarded to the outer Pressable; visual styles apply
- * to the inner animated view.
- */
-
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useMotion } from './Motion';
+import { useMemo, type ReactNode } from 'react';
+import Animated, { cubicBezier } from 'react-native-reanimated';
 import {
-  Animated,
   Pressable,
   StyleSheet,
-  type GestureResponderEvent,
+  View,
   type PressableProps,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { useOptionalAppTheme } from '@/constants/ThemeContext';
 
-export interface ScalePressableProps extends Omit<PressableProps, 'style' | 'children' | 'android_ripple'> {
+const easePress = cubicBezier(0.23, 1, 0.32, 1);
+const pressRetention = { top: 12, bottom: 12, left: 10, right: 10 };
+
+export interface ScalePressableProps extends Omit<
+  PressableProps,
+  'style' | 'children' | 'android_ripple'
+> {
   /**
    * Layout & visual styles. Layout flex styles are automatically forwarded to
    * the outer Pressable, while visual styles apply to the inner animated view.
@@ -27,21 +24,7 @@ export interface ScalePressableProps extends Omit<PressableProps, 'style' | 'chi
   style?: StyleProp<ViewStyle>;
   /** Rendered inside the animated view. */
   children?: ReactNode;
-  /**
-   * Android ripple. Pass `null` to disable it entirely, or a custom config to
-   * override the subtle indigo ripple used app-wide.
-   */
-  android_ripple?: PressableProps['android_ripple'] | null;
 }
-
-const PRESSED_SCALE = 0.97;
-const PRESSED_OPACITY = 0.14;
-
-/** App-wide default ripple (matches the indigo accent) when none is given. */
-const DEFAULT_RIPPLE: PressableProps['android_ripple'] = {
-  color: 'rgba(99,102,241,0.12)',
-  borderless: false,
-};
 
 const LAYOUT_PROPERTIES = new Set([
   'flex',
@@ -71,30 +54,8 @@ const LAYOUT_PROPERTIES = new Set([
   'zIndex',
 ]);
 
-export function ScalePressable({
-  style,
-  onPressIn,
-  onPressOut,
-  android_ripple,
-  children,
-  ...rest
-}: ScalePressableProps) {
-  const themeContext = useOptionalAppTheme();
-  const isDark = themeContext ? themeContext.themeMode === 'dark' : false;
-
-  // Single Animated.Value driven 0→1 on press and 1→0 on release, purely
-  // native (useNativeDriver: true). No setState in press handlers. Held in
-  // state with its interpolations created once at initialization so no
-  // interpolation runs during component render.
-  const [{ anim, pressedScale, pressedOpacity }] = useState(() => {
-    const a = new Animated.Value(0);
-    return {
-      anim: a,
-      pressedScale: a.interpolate({ inputRange: [0, 1], outputRange: [1, PRESSED_SCALE] }),
-      pressedOpacity: a.interpolate({ inputRange: [0, 1], outputRange: [0, PRESSED_OPACITY] }),
-    };
-  });
-
+export function ScalePressable({ style, children, ...rest }: ScalePressableProps) {
+  const motion = useMotion();
   const { outerStyle, innerStyle, flatStyle } = useMemo(() => {
     const flat = (StyleSheet.flatten(style) || {}) as ViewStyle;
     const outer: Record<string, unknown> = {};
@@ -119,7 +80,9 @@ export function ScalePressable({
     }
     if (flat.height !== undefined) {
       outer.height = flat.height;
+      innerRecord.height = '100%';
     }
+    if (flat.minHeight !== undefined) innerRecord.minHeight = flat.minHeight;
     if (flat.borderRadius !== undefined) {
       outer.borderRadius = flat.borderRadius;
     }
@@ -127,71 +90,39 @@ export function ScalePressable({
     return { outerStyle: outer, innerStyle: inner, flatStyle: flat };
   }, [style]);
 
-  const handlePressIn = useCallback(
-    (event: GestureResponderEvent) => {
-      if (rest.disabled) return;
-      Animated.timing(anim, {
-        toValue: 1,
-        duration: 60,
-        useNativeDriver: true,
-      }).start();
-      onPressIn?.(event);
-    },
-    [anim, onPressIn, rest.disabled],
-  );
-
-  const handlePressOut = useCallback(
-    (event: GestureResponderEvent) => {
-      if (rest.disabled) return;
-      Animated.timing(anim, {
-        toValue: 0,
-        duration: 150,
-        useNativeDriver: true,
-      }).start();
-      onPressOut?.(event);
-    },
-    [anim, onPressOut, rest.disabled],
-  );
-
-  const impulseBg = isDark
-    ? 'rgba(129, 140, 248, 0.16)'
-    : 'rgba(79, 70, 229, 0.10)';
-
+  // Keep the hit area fixed. Only compact controls need a physical press.
+  const small = typeof flatStyle.width === 'number' && flatStyle.width <= 88;
+  const button = small || (!!flatStyle.borderRadius && flatStyle.minHeight === 44);
+  const size = typeof flatStyle.width === 'number' ? flatStyle.width : 0;
+  const slop =
+    size && size < 44 ? { top: (44 - size) / 2, bottom: (44 - size) / 2, left: 3, right: 3 } : undefined;
   return (
     <Pressable
       style={outerStyle}
-      onPressIn={handlePressIn}
-      onPressOut={handlePressOut}
       unstable_pressDelay={0}
+      hitSlop={slop}
+      pressRetentionOffset={pressRetention}
       {...rest}
-      android_ripple={
-        android_ripple !== null && android_ripple !== undefined
-          ? android_ripple
-          : DEFAULT_RIPPLE
-      }
     >
-      <Animated.View
-        style={[
-          innerStyle,
-          {
-            overflow: 'hidden',
-            transform: [{ scale: pressedScale }],
-          },
-        ]}
-      >
-        {children}
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            flatStyle.borderRadius !== undefined ? { borderRadius: flatStyle.borderRadius } : null,
-            {
-              opacity: pressedOpacity,
-              backgroundColor: impulseBg,
-            },
-          ]}
-        />
-      </Animated.View>
+      {button && motion ? (
+        ({ pressed }) => (
+          <Animated.View
+            style={[
+              innerStyle,
+              {
+                transform: [{ scale: pressed ? 0.97 : 1 }],
+                transitionProperty: 'transform',
+                transitionDuration: 110,
+                transitionTimingFunction: easePress,
+              },
+            ]}
+          >
+            {children}
+          </Animated.View>
+        )
+      ) : (
+        <View style={innerStyle}>{children}</View>
+      )}
     </Pressable>
   );
 }

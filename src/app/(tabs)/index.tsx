@@ -1,40 +1,21 @@
-/**
- * Tab 1: Front-page Bible viewer.
- *
- * On launch a full-screen setup overlay runs the native first-launch Tamil BSI
- * installer (bundled asset -> `bibles/TAMIL_BSI.json`) with a 0-100% bar and
- * a Retry option before the reader appears.
- *
- * Top bar: version+language pill (`TAM • BSI ▾`, opens the offline version
- * switcher), a read-status pill that understands verse-level selection, and
- * the dark/light toggle. Row 2 carries `< Prev`, a live book/chapter/verse
- * selector (`2 Samuel 5:4 ▾` / `Verse 4 of 31`) and `Next >`, with a thin
- * progress bar underneath fed by scroll position + marked-read verses.
- *
- * Verses render from `loadChapterVerses()` inside a windowed FlatList; the
- * verse row is a `React.memo` component driven by primitive props so scrolling
- * a large chapter never stalls. Book names resolve through
- * `getLocalizedBookName()` in the active version's own language (Tamil BSI
- * names for TAMIL_BSI, English for eng_*, native JSON/dictionary names for
- * Malayalam, Hindi, Telugu, Kannada...).
- *
- * Reading progress: verse-level mark-read state machine over
- * `reading_progress_v2` (`read_verses`, `total_verses`, `is_read`) so single
- * verses, multi selections, and whole chapters all advance the Progress tab.
- */
-
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import Animated, { useSharedValue, useAnimatedStyle, withSpring } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
+import { useMotion, follow, SelectionLine, Palette } from '@/components/Motion';
+import { tones } from '@/constants/colors';
+import PassageSheet, { type JumpStep } from '@/components/PassageSheet';
+import { Action, Sheet, Glyph, kit } from '@/components/FieldKit';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
   Modal,
   Platform,
   Pressable,
-  ScrollView,
   StatusBar,
   StyleSheet,
   Text,
-  TextInput,
+  Alert,
   View,
   useWindowDimensions,
 } from 'react-native';
@@ -42,19 +23,18 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '@/constants/ThemeContext';
-import { HIGHLIGHT_COLORS, getHighlightStyle, type AppTheme } from '@/constants/colors';
+import { HIGHLIGHT_COLORS, type AppTheme } from '@/constants/colors';
 import {
   BIBLE_BOOKS,
   getBookById,
   getLocalizedBookName,
   isRtlVersionMeta,
-  type BibleBook,
   type BookLanguageVersionMeta,
   type VersionBookMeta,
 } from '@/constants/books';
-import { Svg, Path } from 'react-native-svg';
+import { VerseRow, scriptureFont } from '@/components/ScriptureLine';
 import { ScalePressable } from '@/components/ScalePressable';
-import { SunMoonSvg } from '@/components/SvgIcons';
+import { AppearanceChoices } from '@/components/Appearance';
 import SelahAppIconSvg from '@/components/SelahAppIconSvg';
 import {
   DEFAULT_TAMIL_BSI_META,
@@ -75,15 +55,12 @@ import {
   type VersionBookManifestEntry,
 } from '@/db/bibleLoader';
 import {
-  addHighlight,
-  deleteHighlight,
+  editHighlights,
   getChapterReadState,
   getHighlightsForPassage,
-  getVersionProgressSummary,
   markVersesRead,
   toggleChapterRead,
   unmarkVersesRead,
-  updateHighlightColor,
   notifyProgressUpdated,
   type ChapterReadState,
   type HighlightRow,
@@ -91,16 +68,10 @@ import {
 
 const LAST_POSITION_KEY = 'bible.reader.lastPosition';
 const FIRST_BOOK_ID = 1;
-const LAST_BOOK_ID = 66;
+
 const INITIAL_BOOK_ID = 1;
 const INITIAL_CHAPTER = 1;
 const CHAPTER_VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 30 };
-
-/** FIX 4 — one picker row: canonical book + the version's manifest entry. */
-type PickerBookItem = {
-  book: BibleBook;
-  manifest: VersionBookManifestEntry;
-};
 
 /** Device-local day, 'YYYY-MM-DD' (matches the DB date format). */
 function todayIsoDate(): string {
@@ -132,27 +103,18 @@ function firstParam(value: string | string[] | undefined): string {
 const NO_READ_STATE: ChapterReadState = { isChapterRead: false, readVerses: [] };
 
 export default function BibleReaderScreen() {
-  const { theme, themeMode, toggleTheme } = useAppTheme();
-  const styles = useMemo(() => makeStyles(theme), [theme]);
+  const motion = useMotion();
+  const { theme } = useAppTheme();
+
   const insets = useSafeAreaInsets();
   const router = useRouter();
 
-  // FIX 1: dynamic 5-column chapter grid — tiles stretch exactly from the left
-  // content inset to the right content inset with zero wasted side space.
-  const { width: screenWidth } = useWindowDimensions();
-  const gridPadding = 16;
-  const gridGap = 10;
-  const gridCols = 5;
-  const tileWidth = Math.floor(
-    (screenWidth - gridPadding * 2 - gridGap * (gridCols - 1)) / gridCols,
-  );
-  // FIX 2 — exact pixel widths for Row 2: fixed Prev/Next sides plus two exact
-  // gaps guarantee the center pill can never push `Next >` off-screen.
-  const sideBtnWidth = 66;
-  const rowPadding = 12;
-  const rowGap = 8;
-  const centerPillWidth =
-    screenWidth - rowPadding * 2 - sideBtnWidth * 2 - rowGap * 2;
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const [step, setStep] = useState<JumpStep | null>(null);
+  const [fontSize, setFontSize] = useState(19);
+  const styles = useMemo(() => makeStyles(theme), [theme]);
+  const [typeOpen, setTypeOpen] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
   /**
    * Guaranteed top inset for every full-screen <Modal> header. Android
    * edge-to-edge renders modal windows behind the status bar and camera
@@ -168,11 +130,7 @@ export default function BibleReaderScreen() {
   );
 
   // -----------------------------------------------------------------------
-  // Native first-launch setup: `bibles/TAMIL_BSI.json` is materialized from
-  // the bundled asset (or the network mirror as fallback) before the reader
-  // shows. `ensureDefaultTamilBsiInstalled` keeps ONE shared install promise
-  // behind a module ref, so multiple callers share one run and every
-  // onProgress listener receives the same 0-100 stream.
+  // Read the built-in text directly. Only invoke recovery if validation fails.
   // -----------------------------------------------------------------------
   const [setupState, setSetupState] = useState<'checking' | 'running' | 'ready' | 'error'>('checking');
   const [setupPct, setSetupPct] = useState(0);
@@ -216,6 +174,7 @@ export default function BibleReaderScreen() {
   const [bookId, setBookId] = useState(INITIAL_BOOK_ID);
   const [chapter, setChapter] = useState(INITIAL_CHAPTER);
   const [verses, setVerses] = useState<ChapterVerse[]>([]);
+  const loadedPassage = useRef('');
   /**
    * FIX 3: dedicated chapter-load flag. It flips true the moment the reader's
    * coordinates change and only flips false when verses (or a hard error)
@@ -229,10 +188,6 @@ export default function BibleReaderScreen() {
   /** First verse visible in the list — the live "reading position". */
   const [currentVisibleVerse, setCurrentVisibleVerse] = useState(1);
   const [selectedVerses, setSelectedVerses] = useState<number[]>([]);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerStage, setPickerStage] = useState<'books' | 'chapters'>('books');
-  const [pickerBook, setPickerBook] = useState<BibleBook | null>(null);
-  const [bookSearchQuery, setBookSearchQuery] = useState('');
   /** Bumped on every tab focus so returning from Bibles refreshes chapter data. */
   const [refreshTick, setRefreshTick] = useState(0);
   /** Quick version switcher (top-left pill): every version on this device. */
@@ -249,6 +204,8 @@ export default function BibleReaderScreen() {
    * capture the restore target synchronously, even mid-viewability callback.
    */
   const currentVisibleVerseRef = useRef(1);
+  const savePosition = useRef<((verse: number) => void) | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     currentVisibleVerseRef.current = currentVisibleVerse;
   }, [currentVisibleVerse]);
@@ -276,6 +233,7 @@ export default function BibleReaderScreen() {
    * bumps it; a stale response whose id no longer matches is dropped.
    */
   const loadRequestIdRef = useRef(0);
+  const switchRequest = useRef(0);
   const listRef = useRef<FlatList<ChapterVerse> | null>(null);
   /**
    * FIX 4 — the active version's real book manifest (canonical ids, the
@@ -291,21 +249,12 @@ export default function BibleReaderScreen() {
     books: VersionBookManifestEntry[];
   } | null>(null);
   const versionManifest = useMemo(
-    () => (versionManifestState &&
-      versionManifestState.versionId === normalizeVersionId(versionId)
-      ? versionManifestState.books
-      : null),
+    () =>
+      versionManifestState && versionManifestState.versionId === normalizeVersionId(versionId)
+        ? versionManifestState.books
+        : null,
     [versionId, versionManifestState],
   );
-  /** Chapter count of the book open in the picker, from the manifest. */
-  const [pickerChapterCount, setPickerChapterCount] = useState(0);
-  /**
-   * Fully-read chapter count per canonical book id (verse-aware, canonical).
-   * Loads lazily whenever a book opens in the picker so the unified modal
-   * header can show `{readCount}/{totalChapters} read` with zero extra scans.
-   */
-  const [pickerReadCounts, setPickerReadCounts] = useState<Record<number, number>>({});
-
   const currentBook = getBookById(bookId) ?? BIBLE_BOOKS[0];
 
   /** Active version metadata + language + native book names (per version). */
@@ -317,19 +266,23 @@ export default function BibleReaderScreen() {
     );
   }, [installedVersions, versionId]);
 
-  const bookNamesMeta = useMemo<BookLanguageVersionMeta>(() => ({
-    id: normalizeVersionId(versionId),
-    language: activeMeta?.language ?? '',
-    languageCode: activeMeta?.languageCode ?? '',
-  }), [activeMeta, versionId]);
-
-  /** Hebrew codices (WLC / Aleppo / Modern) read Right-to-Left automatically. */
-  const activeVersionIsRtl = useMemo(
-    () => isRtlVersionMeta({
-      id: versionId,
+  const bookNamesMeta = useMemo<BookLanguageVersionMeta>(
+    () => ({
+      id: normalizeVersionId(versionId),
       language: activeMeta?.language ?? '',
       languageCode: activeMeta?.languageCode ?? '',
     }),
+    [activeMeta, versionId],
+  );
+
+  /** Hebrew codices (WLC / Aleppo / Modern) read Right-to-Left automatically. */
+  const activeVersionIsRtl = useMemo(
+    () =>
+      isRtlVersionMeta({
+        id: versionId,
+        language: activeMeta?.language ?? '',
+        languageCode: activeMeta?.languageCode ?? '',
+      }),
     [activeMeta?.language, activeMeta?.languageCode, versionId],
   );
 
@@ -372,7 +325,7 @@ export default function BibleReaderScreen() {
     return () => {
       cancelled = true;
     };
-  }, [versionId]);
+  }, [versionId, refreshTick]);
 
   /** Localized resolver for THIS active version (primary/secondary names). */
   const localizedBook = useCallback(
@@ -410,6 +363,8 @@ export default function BibleReaderScreen() {
     jumpBook?: string;
     jumpChapter?: string;
     jumpVerse?: string;
+    resumeVerse?: string;
+    jumpKey?: string;
   }>();
   const handledJumpKeyRef = useRef('');
   const [pendingJumpVerse, setPendingJumpVerse] = useState<number | null>(null);
@@ -418,7 +373,8 @@ export default function BibleReaderScreen() {
     const bookRaw = firstParam(jumpParams.jumpBook);
     const chapterRaw = firstParam(jumpParams.jumpChapter);
     const verseRaw = firstParam(jumpParams.jumpVerse);
-    const jumpKey = `${bookRaw}|${chapterRaw}|${verseRaw}`;
+    const resume = Number(firstParam(jumpParams.resumeVerse));
+    const jumpKey = `${bookRaw}|${chapterRaw}|${verseRaw}${jumpParams.jumpKey ?? ''}`;
     if (jumpKey === '||' || handledJumpKeyRef.current === jumpKey) return;
 
     const jumpedBookId = Number(bookRaw);
@@ -438,14 +394,24 @@ export default function BibleReaderScreen() {
     // Deferred like the chapter loader: keeps setState out of the effect body.
     const timer = setTimeout(() => {
       handledJumpKeyRef.current = jumpKey;
+      if (resume > 0) {
+        isRestoringVersePositionRef.current = true;
+        setPendingTargetVerse(resume);
+        setRefreshTick((v) => v + 1);
+        setIsLoadingChapter(true);
+      }
       setBookId(targetBook.id);
       setChapter(jumpedChapter);
-      setPendingJumpVerse(
-        Number.isInteger(jumpedVerse) && jumpedVerse >= 1 ? jumpedVerse : null,
-      );
+      setPendingJumpVerse(Number.isInteger(jumpedVerse) && jumpedVerse >= 1 ? jumpedVerse : null);
     }, 0);
     return () => clearTimeout(timer);
-  }, [jumpParams.jumpBook, jumpParams.jumpChapter, jumpParams.jumpVerse]);
+  }, [
+    jumpParams.jumpBook,
+    jumpParams.jumpChapter,
+    jumpParams.jumpVerse,
+    jumpParams.resumeVerse,
+    jumpParams.jumpKey,
+  ]);
 
   // Once the jumped-to chapter has loaded, scroll to the verse and open the
   // highlight bar over it.
@@ -466,18 +432,28 @@ export default function BibleReaderScreen() {
     return () => clearTimeout(timer);
   }, [pendingJumpVerse, isLoadingChapter, verses]);
 
-  // Task 4 — after a version switch, land on the SAME verse with three
+  // After a version switch, land on the SAME verse with three
   // alignment passes so the restored position stays put once windowed
   // rendering settles: an immediate pass, an 80ms recheck, and a 180ms
   // final pass that unlocks viewability tracking.
   useEffect(() => {
     if (pendingTargetVerse === null || isLoadingChapter || verses.length === 0) return;
-    // Clamp inside the loaded chapter.
-    const targetVerse = Math.min(pendingTargetVerse, verses.length);
+    // Numbering can skip verses in some editions.
+    const targetVerse = pendingTargetVerse;
     const found = verses.findIndex((verse) => verse.verse === targetVerse);
-    const targetIndex = found >= 0
-      ? found
-      : Math.max(0, Math.min(targetVerse - 1, verses.length - 1));
+    if (found < 0 && targetVerse > 1)
+      Alert.alert(
+        'Verse unavailable',
+        'That verse is absent from this edition. Showing the nearest available verse.',
+      );
+    const targetIndex =
+      found >= 0
+        ? found
+        : verses.reduce(
+            (best, v, i) =>
+              Math.abs(v.verse - targetVerse) < Math.abs(verses[best].verse - targetVerse) ? i : best,
+            0,
+          );
 
     const alignOnce = () => {
       if (targetIndex === 0) {
@@ -506,10 +482,11 @@ export default function BibleReaderScreen() {
     const pass180 = setTimeout(() => {
       alignOnce();
       // Finalize: unlock scroll tracking and clear the pending target.
+      currentVisibleVerseRef.current = verses[targetIndex]?.verse ?? 1;
+      setCurrentVisibleVerse(currentVisibleVerseRef.current);
       isRestoringVersePositionRef.current = false;
       pendingTargetVerseRef.current = null;
       setPendingTargetVerse(null);
-      setCurrentVisibleVerse(verses[targetIndex]?.verse ?? targetVerse);
     }, 180);
     return () => {
       cancelAnimationFrame(raf);
@@ -533,14 +510,18 @@ export default function BibleReaderScreen() {
   // synchronously (react-hooks/set-state-in-effect).
   // -----------------------------------------------------------------------
   useEffect(() => {
+    if (!hydrated) return;
+    const reqId = ++loadRequestIdRef.current;
+    const key = `${versionId}/${bookId}/${chapter}`;
     const timer = setTimeout(() => {
-      const reqId = ++loadRequestIdRef.current;
-
-      setIsLoadingChapter(true);
+      // Keep a visible chapter in place during a tab refocus.
+      if (loadedPassage.current !== key) {
+        setIsLoadingChapter(true);
+        setVerses([]);
+        setSelectedVerses([]);
+        setCurrentVisibleVerse(1);
+      }
       setError(null);
-      setSelectedVerses([]);
-      setCurrentVisibleVerse(1);
-
       void (async () => {
         const normalizedId = normalizeVersionId(versionId);
         try {
@@ -570,10 +551,15 @@ export default function BibleReaderScreen() {
             result.actualChapter,
           );
           if (reqId !== loadRequestIdRef.current) return;
+          loadedPassage.current = key;
           setHighlights(chapterHighlights);
           setReadState(nextReadState);
         } catch (err) {
           if (reqId !== loadRequestIdRef.current) return;
+          loadedPassage.current = '';
+          setVerses([]);
+          setPendingTargetVerse(null);
+          isRestoringVersePositionRef.current = false;
           setError(
             err instanceof Error ? err.message : 'Could not load this chapter. Try another version.',
           );
@@ -584,27 +570,45 @@ export default function BibleReaderScreen() {
       })();
     }, 0);
     return () => clearTimeout(timer);
-  }, [versionId, bookId, chapter, refreshTick]);
+  }, [versionId, bookId, chapter, refreshTick, hydrated]);
 
   // Restore the last reading position once on mount.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
-        const savedRaw = await AsyncStorage.getItem(LAST_POSITION_KEY);
+        const [savedRaw, font, active] = await Promise.all([
+          AsyncStorage.getItem(LAST_POSITION_KEY),
+          AsyncStorage.getItem('reader.size'),
+          getActiveVersionId(),
+        ]);
+        if (!cancelled && font && Number(font) >= 16 && Number(font) <= 30) setFontSize(Number(font));
+        if (handledJumpKeyRef.current) return;
         if (!savedRaw || cancelled) return;
-        const saved = JSON.parse(savedRaw) as { versionId?: unknown; bookId?: unknown; chapter?: unknown };
+        const saved = JSON.parse(savedRaw) as {
+          versionId?: unknown;
+          bookId?: unknown;
+          chapter?: unknown;
+          verse?: number;
+        };
         const savedVersionId = typeof saved.versionId === 'string' ? saved.versionId : null;
         const savedBookId = typeof saved.bookId === 'number' ? saved.bookId : 0;
         const savedChapter = typeof saved.chapter === 'number' ? saved.chapter : 0;
-        if (savedVersionId) setVersionId(normalizeVersionId(savedVersionId));
+        if (savedVersionId === active) setVersionId(normalizeVersionId(active));
         const savedBook = getBookById(savedBookId);
         if (savedBook && savedChapter >= 1 && savedChapter <= savedBook.chaptersCount) {
           setBookId(savedBookId);
           setChapter(savedChapter);
+          if (saved.verse && saved.verse > 1) {
+            setIsLoadingChapter(true);
+            isRestoringVersePositionRef.current = true;
+            setPendingTargetVerse(saved.verse);
+          }
         }
       } catch {
-        // Corrupted/unreadable save: keep the default Genesis 1.
+        // Keep the default passage.
+      } finally {
+        if (!cancelled) setHydrated(true);
       }
     })();
     return () => {
@@ -619,13 +623,20 @@ export default function BibleReaderScreen() {
       // Bumping the tick re-runs the chapter-load effect even when the
       // coordinates are unchanged (the Bibles tab may have re-downloaded the
       // same chapter).
+      let active = true;
       setRefreshTick((tick) => tick + 1);
       void getActiveVersionId().then((id) => {
+        if (!active) return;
         setVersionId((previous) => (previous === id ? previous : id));
       });
-      void getInstalledVersions().then((metas) => {
-        setInstalledVersions(metas);
-      }).catch(() => undefined);
+      void getInstalledVersions()
+        .then((metas) => {
+          if (active) setInstalledVersions(metas);
+        })
+        .catch(() => undefined);
+      return () => {
+        active = false;
+      };
     }, []),
   );
 
@@ -643,26 +654,24 @@ export default function BibleReaderScreen() {
    *   Case B — it does not: open the "Chapter Not in Selected Version"
    *   confirmation instead of ever showing the "Chapter unavailable" card.
    */
-  const commitVersionSwitch = useCallback(
-    (newVersionId: string) => {
-      loadRequestIdRef.current += 1;
-      setVerses([]);
-      setSelectedVerses([]);
-      setHighlights([]);
-      setReadState(NO_READ_STATE);
-      setCurrentVisibleVerse(1);
-      setError(null);
-      setIsLoadingChapter(true);
-      setVersionId(newVersionId);
-      listRef.current?.scrollToOffset({ offset: 0, animated: false });
-      void setActiveVersionId(newVersionId).catch(() => undefined);
-      void AsyncStorage.setItem('@progress_selected_version', newVersionId).catch(() => undefined);
-    },
-    [],
-  );
+  const commitVersionSwitch = useCallback((newVersionId: string) => {
+    loadRequestIdRef.current += 1;
+    setVerses([]);
+    setSelectedVerses([]);
+    setHighlights([]);
+    setReadState(NO_READ_STATE);
+    setCurrentVisibleVerse(1);
+    setError(null);
+    setIsLoadingChapter(true);
+    setVersionId(newVersionId);
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    void setActiveVersionId(newVersionId).catch(() => undefined);
+    void AsyncStorage.setItem('@progress_selected_version', newVersionId).catch(() => undefined);
+  }, []);
 
   const handleSwitchVersion = useCallback(
     (meta: BibleVersionMeta) => {
+      const request = ++switchRequest.current;
       const newVersionId = normalizeVersionId(meta.id);
       const activeId = normalizeVersionId(versionId);
       setSwitcherOpen(false);
@@ -673,15 +682,23 @@ export default function BibleReaderScreen() {
         const manifest = await getVersionBooksManifest(newVersionId).catch(
           () => [] as VersionBookManifestEntry[],
         );
+        if (request !== switchRequest.current) return;
         const entry = manifest.find((item) => item.bookId === bookId);
-        const hasChapter = Boolean(entry) && chapter >= 1 && chapter <= (entry?.chapters ?? 0);
+        if (!manifest.length) {
+          Alert.alert(
+            'No readable chapters',
+            'Check this translation in Library and download it again.',
+          );
+          return;
+        }
+        const hasChapter = entry?.availableChapters.includes(chapter);
         if (hasChapter) {
           // Case A: same verse lands in the new version. Capture the restore
           // target synchronously and lock scroll tracking BEFORE the switch
           // so the viewability handler can't fight the alignment passes.
           const targetVerseToRestore = Math.max(
             1,
-            Math.min(currentVisibleVerseRef.current || currentVisibleVerse || 1, entry?.chapters ?? 0),
+            currentVisibleVerseRef.current || currentVisibleVerse || 1,
           );
           isRestoringVersePositionRef.current = true;
           pendingTargetVerseRef.current = targetVerseToRestore;
@@ -718,7 +735,7 @@ export default function BibleReaderScreen() {
       }
       commitVersionSwitch(target.targetVersionId);
       setBookId(firstBookId);
-      setChapter(1);
+      setChapter(manifest[0].availableChapters[0]);
       // Task 4 — redirect restores verse 1 under the same restore lock.
       isRestoringVersePositionRef.current = true;
       pendingTargetVerseRef.current = 1;
@@ -726,12 +743,26 @@ export default function BibleReaderScreen() {
     })();
   }, [commitVersionSwitch, pendingVersionSwitch]);
 
-  // Persist the reading position so the app reopens where the user left off.
-  useEffect(() => {
-    void AsyncStorage
-      .setItem(LAST_POSITION_KEY, JSON.stringify({ versionId, bookId, chapter }))
-      .catch(() => undefined);
-  }, [versionId, bookId, chapter]);
+  // Debounce writes while scrolling. Never overwrite the bookmark during startup or failed loads.
+  useFocusEffect(
+    useCallback(() => {
+      if (!hydrated || isLoadingChapter || error || !verses.length || pendingTargetVerse !== null)
+        return;
+      const persist = (verse: number) =>
+        void AsyncStorage.setItem(
+          LAST_POSITION_KEY,
+          JSON.stringify({ versionId, bookId, chapter, verse }),
+        ).catch(() => undefined);
+      savePosition.current = persist;
+      const timer = setTimeout(() => persist(currentVisibleVerseRef.current), 350);
+      return () => {
+        clearTimeout(timer);
+        clearTimeout(saveTimer.current);
+        savePosition.current = null;
+        persist(currentVisibleVerseRef.current);
+      };
+    }, [hydrated, isLoadingChapter, error, verses, pendingTargetVerse, versionId, bookId, chapter]),
+  );
 
   // Fresh chapter list starts scrolled to the top with a clean slate (the
   // chapter loader also resets verse state; this only scrolls the window).
@@ -739,199 +770,107 @@ export default function BibleReaderScreen() {
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
   }, [bookId, chapter, versionId]);
 
-  /**
-   * FIX 4 — the current book's chapter count comes from the ACTIVE version's
-   * manifest when it is known (BTD John = 21, not a canonical filler), so the
-   * reader's Next/Prev edges line up with the text that version really has.
-   */
-  const currentChapterCount = useMemo(() => {
-    const entry = versionManifest?.find((item) => item.bookId === bookId);
-    return entry && entry.chapters > 0 ? entry.chapters : currentBook.chaptersCount;
-  }, [bookId, currentBook.chaptersCount, versionManifest]);
-
-  /** Neighbour books INSIDE the version's manifest (skips books it lacks). */
-  const manifestNeighbours = useMemo(() => {
-    if (!versionManifest || versionManifest.length === 0) return { previous: null, next: null };
-    const index = versionManifest.findIndex((item) => item.bookId === bookId);
-    return {
-      previous: index > 0 ? versionManifest[index - 1] : null,
-      next: index >= 0 && index < versionManifest.length - 1 ? versionManifest[index + 1] : null,
-    };
-  }, [bookId, versionManifest]);
-
-  const canGoPrevious = chapter > 1 ||
-    Boolean(manifestNeighbours.previous) ||
-    (versionManifest === null && bookId > FIRST_BOOK_ID);
-  const canGoNext = chapter < currentChapterCount ||
-    Boolean(manifestNeighbours.next) ||
-    (versionManifest === null && bookId < LAST_BOOK_ID);
-
-  const goToPreviousChapter = useCallback(() => {
-    if (chapter > 1) {
-      setChapter(chapter - 1);
-      return;
-    }
-    const previous = manifestNeighbours.previous;
-    if (previous) {
-      setBookId(previous.bookId);
-      setChapter(Math.max(1, previous.chapters));
-      return;
-    }
-    const previousBook = getBookById(bookId - 1);
-    if (previousBook && versionManifest === null) {
-      setBookId(previousBook.id);
-      setChapter(previousBook.chaptersCount);
-    }
-  }, [bookId, chapter, manifestNeighbours.previous, versionManifest]);
-
-  const goToNextChapter = useCallback(() => {
-    if (chapter < currentChapterCount) {
-      setChapter(chapter + 1);
-      return;
-    }
-    const next = manifestNeighbours.next;
-    if (next) {
-      setBookId(next.bookId);
-      setChapter(1);
-      return;
-    }
-    const nextBook = getBookById(bookId + 1);
-    if (nextBook && versionManifest === null) {
-      setBookId(nextBook.id);
-      setChapter(1);
-    }
-  }, [bookId, chapter, currentChapterCount, manifestNeighbours.next, versionManifest]);
-
-  /** Picker rows: canonical book object paired with the manifest entry. */
-  const pickerBooks = useMemo<PickerBookItem[]>(() => {
-    if (!versionManifest) return [];
-    const items: PickerBookItem[] = [];
-    versionManifest.forEach((manifest) => {
-      const book = getBookById(manifest.bookId);
-      if (book) items.push({ book, manifest });
-    });
-    return items;
-  }, [versionManifest]);
-
-  /**
-   * One canonical SQLite scan per opened book keeps the picker header's
-   * `{readCount}/{totalChapters} read` line live (verse-aware, any version).
-   */
-  const loadPickerReadCount = useCallback((id: number) => {
-    const normalizedId = normalizeVersionId(versionId);
-    void getVersionProgressSummary(normalizedId)
-      .then((summary) => {
-        setPickerReadCounts((previous) => ({
-          ...previous,
-          [id]: summary[id]?.readChapters.length ?? 0,
-        }));
-      })
-      .catch(() => undefined);
-  }, [versionId]);
-
-  const openPicker = useCallback(() => {
-    setPickerBook(currentBook);
-    const entry = versionManifest?.find((item) => item.bookId === currentBook.id);
-    const chapterCount = entry?.chapters ?? 0;
-    // FIX 4 — open on the chapter grid, but never on an empty one: if the
-    // manifest is still loading (or the current book is not in this version)
-    // start on the version's own book list instead.
-    setPickerChapterCount(chapterCount);
-    setPickerStage(chapterCount > 0 ? 'chapters' : 'books');
-    setBookSearchQuery('');
-    setPickerOpen(true);
-    loadPickerReadCount(currentBook.id);
-  }, [currentBook, loadPickerReadCount, versionManifest]);
-
-  const filteredBooks = useMemo(() => {
-    const q = bookSearchQuery.trim().toLowerCase();
-    if (!q) return null;
-    return pickerBooks.filter(({ book, manifest }) => {
-      const names = localizedBook(book.id);
-      return (
-        names.primaryName.toLowerCase().includes(q) ||
-        names.secondaryName.toLowerCase().includes(q) ||
-        manifest.nativeName.toLowerCase().includes(q) ||
-        manifest.englishName.toLowerCase().includes(q) ||
-        book.englishName.toLowerCase().includes(q) ||
-        book.shortEnglishName?.toLowerCase().includes(q)
-      );
-    });
-  }, [bookSearchQuery, localizedBook, pickerBooks]);
-
-  /**
-   * FIX 4 — strict testament split driven by the manifest itself. A version
-   * with only Gospels renders NO Old Testament section, and the UI never
-   * paints 66 English fillers for a version that carries four books.
-   */
-  const oldTestamentBooks = useMemo(
-    () => pickerBooks.filter((item) => item.manifest.testament === 'OT'),
-    [pickerBooks],
+  const sequence = useMemo(
+    () =>
+      versionManifest?.flatMap((b) =>
+        b.availableChapters.map((c) => ({ book: b.bookId, chapter: c })),
+      ) ?? [],
+    [versionManifest],
   );
-  const newTestamentBooks = useMemo(
-    () => pickerBooks.filter((item) => item.manifest.testament === 'NT'),
-    [pickerBooks],
-  );
-
-  const selectChapter = useCallback((selectedBookId: number, selectedChapter: number) => {
-    setPickerOpen(false);
-    setBookId(selectedBookId);
-    setChapter(selectedChapter);
-  }, []);
+  const index = sequence.findIndex((x) => x.book === bookId && x.chapter === chapter);
+  function goTo(b: number, c: number, v = 1) {
+    switchRequest.current++;
+    setStep(null);
+    if (b !== bookId || c !== chapter) {
+      setIsLoadingChapter(true);
+      setVerses([]);
+    }
+    isRestoringVersePositionRef.current = true;
+    setPendingTargetVerse(v);
+    setBookId(b);
+    setChapter(c);
+    setSelectedVerses([]);
+  }
+  const pageOffset = useSharedValue(0);
+  const pageStyle = useAnimatedStyle(() => ({ transform: [{ translateX: pageOffset.get() }] }));
+  const back = index > 0,
+    forward = index >= 0 && index + 1 < sequence.length;
+  function move(direction: number) {
+    const target = sequence[index + direction];
+    if (!target || index < 0) return;
+    goTo(target.book, target.chapter);
+  }
+  // Fail early for vertical drags. Only a completed page turn needs the JS thread.
+  const pageGesture = usePanGesture({
+    enabled: !isLoadingChapter && selectedVerses.length === 0,
+    activeOffsetX: [-16, 16],
+    failOffsetY: [-10, 10],
+    maxPointers: 1,
+    onUpdate: (e) => {
+      'worklet';
+      if (!motion) return;
+      const dx = e.translationX;
+      const canTurn = dx > 0 ? back : forward;
+      pageOffset.set((dx * (canTurn ? 0.88 : 0.16)) / (1 + Math.abs(dx) / 110));
+    },
+    onDeactivate: (e) => {
+      'worklet';
+      const dx = e.translationX,
+        distance = Math.abs(dx);
+      const flick = distance > 28 && Math.sign(dx) * e.velocityX > 640;
+      const turn =
+        !e.canceled &&
+        (dx > 0 ? back : forward) &&
+        distance > Math.abs(e.translationY) * 1.5 &&
+        (flick || distance > Math.min(96, screenWidth * 0.2));
+      pageOffset.set(motion ? withSpring(0, follow) : 0);
+      if (turn) scheduleOnRN(move, dx > 0 ? -1 : 1);
+    },
+  });
 
   const toggleVerseSelection = useCallback((verse: number) => {
-    setSelectedVerses((previous) => previous.includes(verse)
-      ? previous.filter((value) => value !== verse)
-      : [...previous, verse].sort((a, b) => a - b));
+    setSelectedVerses((previous) =>
+      previous.includes(verse)
+        ? previous.filter((value) => value !== verse)
+        : [...previous, verse].sort((a, b) => a - b),
+    );
   }, []);
 
-  const findVerseHighlight = useCallback(
-    (verse: number): HighlightRow | undefined =>
-      highlights.find((highlight) => highlight.verse === verse),
-    [highlights],
-  );
-
-  /** Apply one palette color to every selected verse in the open chapter. */
-  const handleHighlightColor = useCallback((colorHex: string) => {
-    if (selectedVerses.length === 0) return;
+  const highlightMap = useMemo(() => new Map(highlights.map((row) => [row.verse, row])), [highlights]);
+  const findVerseHighlight = useCallback((verse: number) => highlightMap.get(verse), [highlightMap]);
+  const handleHighlightColor = (color: string | null) => {
+    if (!selectedVerses.length) return;
     const normalizedId = normalizeVersionId(versionId);
-    const numericId = numericVersionId(normalizedId);
-    const next = [...highlights];
-    for (const verse of selectedVerses) {
-      const existing = next.find((row) => row.verse === verse);
-      if (existing) {
-        if (existing.color_hex === colorHex) {
-          deleteHighlight(existing.id);
-          const index = next.findIndex((row) => row.id === existing.id);
-          if (index >= 0) next.splice(index, 1);
-        } else {
-          updateHighlightColor(existing.id, colorHex);
-          const index = next.findIndex((row) => row.id === existing.id);
-          if (index >= 0) next[index] = { ...existing, color_hex: colorHex };
-        }
-        continue;
-      }
-      const verseText = verses.find((item) => item.verse === verse)?.text ?? '';
-      addHighlight({
-        version_id: numericId,
-        version_key: normalizedId,
-        book_id: bookId,
-        book_name: currentBook.englishName,
-        chapter,
-        verse,
-        verse_text: verseText,
-        color_hex: colorHex,
-        created_date: todayIsoDate(),
-      });
+    const selected = new Set(selectedVerses);
+    try {
+      setHighlights(
+        editHighlights(
+          {
+            version_id: numericVersionId(normalizedId),
+            version_key: normalizedId,
+            book_id: bookId,
+            book_name: currentBook.englishName,
+            chapter,
+            created_date: todayIsoDate(),
+          },
+          verses.filter((item) => selected.has(item.verse)),
+          color,
+        ),
+      );
+      setSelectedVerses([]);
+    } catch {
+      Alert.alert('Couldn’t update highlights', 'Your selection is still here. Try again.');
     }
-    setHighlights(getHighlightsForPassage(numericId, bookId, chapter));
-    setSelectedVerses([]);
-  }, [bookId, chapter, currentBook, highlights, selectedVerses, versionId, verses]);
+  };
 
   // --- Verse-level Mark-Read state machine --------------------------------
 
   const totalVerses = verses.length;
-  const { isChapterRead, readVerses } = readState;
+  const { isChapterRead } = readState;
+  const readVerses = useMemo(
+    () => (isChapterRead ? verses.map((v) => v.verse) : readState.readVerses),
+    [isChapterRead, verses, readState.readVerses],
+  );
 
   /** Static chapter read completion progress: 100% if marked read, or proportion of read verses. Never changes on scroll. */
   const progressPercent = useMemo(() => {
@@ -979,7 +918,13 @@ export default function BibleReaderScreen() {
 
       // Every selected verse is read -> unmark them (deselect afterwards).
       if (alreadyRead.length === targets.length) {
-        await unmarkVersesRead(normalizedId, bookId, chapter, targets);
+        await unmarkVersesRead(
+          normalizedId,
+          bookId,
+          chapter,
+          targets,
+          verses.map((v) => v.verse),
+        );
         await reloadReadState();
         setSelectedVerses([]);
         notifyProgressUpdated();
@@ -991,7 +936,7 @@ export default function BibleReaderScreen() {
       setSelectedVerses([]);
       notifyProgressUpdated();
     })();
-  }, [bookId, chapter, readVerses, reloadReadState, selectedVerses, totalVerses, versionId]);
+  }, [bookId, chapter, readVerses, reloadReadState, selectedVerses, totalVerses, versionId, verses]);
 
   // --- Scroll tracking ------------------------------------------------------
 
@@ -1006,6 +951,10 @@ export default function BibleReaderScreen() {
         .filter((verse) => Number.isInteger(verse) && verse >= 1);
       if (visibleVerses.length === 0) return;
       const first = Math.min(...visibleVerses);
+      if (first === currentVisibleVerseRef.current) return;
+      currentVisibleVerseRef.current = first;
+      clearTimeout(saveTimer.current);
+      saveTimer.current = setTimeout(() => savePosition.current?.(first), 450);
       setCurrentVisibleVerse(first);
     },
     [],
@@ -1013,26 +962,28 @@ export default function BibleReaderScreen() {
 
   /** Task 4 — FlatList index estimation missed the rendered window: park at
    *  a coarse offset, then retry the exact index once rows render in. */
-  const handleScrollToIndexFailed = useCallback((info: { index: number; averageItemLength: number }) => {
-    listRef.current?.scrollToOffset({
-      offset: info.averageItemLength * info.index,
-      animated: false,
-    });
-    setTimeout(() => {
-      listRef.current?.scrollToIndex({
-        index: info.index,
+  const handleScrollToIndexFailed = useCallback(
+    (info: { index: number; averageItemLength: number }) => {
+      const currentList = listRef.current;
+      listRef.current?.scrollToOffset({
+        offset: info.averageItemLength * info.index,
         animated: false,
-        viewPosition: 0,
       });
-    }, 50);
-  }, []);
+      setTimeout(() => {
+        if (info.index >= verses.length || listRef.current !== currentList) return;
+        listRef.current?.scrollToIndex({
+          index: info.index,
+          animated: false,
+          viewPosition: 0,
+        });
+      }, 50);
+    },
+    [verses.length],
+  );
 
   // --- Memoized verse row primitives ---------------------------------------
 
-  const getVerseRead = useCallback(
-    (verse: number) => readVerses.includes(verse),
-    [readVerses],
-  );
+  const getVerseRead = useCallback((verse: number) => readVerses.includes(verse), [readVerses]);
 
   const renderVerse = useCallback(
     ({ item }: { item: ChapterVerse }) => (
@@ -1042,13 +993,19 @@ export default function BibleReaderScreen() {
         isSelected={selectedVerses.includes(item.verse)}
         isRead={getVerseRead(item.verse)}
         highlightColor={findVerseHighlight(item.verse)?.color_hex ?? null}
-        isDark={theme.isDark}
+        fontSize={fontSize}
         rtl={activeVersionIsRtl}
-        styles={styles}
         onPress={toggleVerseSelection}
       />
     ),
-    [activeVersionIsRtl, findVerseHighlight, getVerseRead, selectedVerses, styles, theme.isDark, toggleVerseSelection],
+    [
+      activeVersionIsRtl,
+      findVerseHighlight,
+      getVerseRead,
+      selectedVerses,
+      fontSize,
+      toggleVerseSelection,
+    ],
   );
 
   /** Stable row key so FlatList reconciles verse rows without remounting. */
@@ -1056,486 +1013,376 @@ export default function BibleReaderScreen() {
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.background }]}>
-      {/* Row 1 — Top Header: language+version pill (left) · read status + theme toggle (right).
-          The version pill is STATIC: identical text whether or not verses are
-          selected, single-line with tail ellipsis, fixed 40px height. */}
-      <View style={[styles.headerRow, { paddingTop: insets.top + 6 }]}>
-        <ScalePressable
-          style={[styles.versionBadge, { maxWidth: Math.floor(screenWidth * 0.55) }]}
-          onPress={() => setSwitcherOpen(true)}
-          onLongPress={() => router.navigate('/bibles')}
-          android_ripple={null}
-          accessibilityRole="button"
-          accessibilityLabel={`Reading ${versionBadgeLabel}. Change Bible version`}
+      <View
+        style={{
+          backgroundColor: theme.readingBackground,
+          paddingTop: insets.top,
+          paddingHorizontal: 14,
+        }}
+      >
+        <View
+          style={[
+            kit.row,
+            {
+              justifyContent: 'space-between',
+              maxWidth: 770,
+              width: '100%',
+              alignSelf: 'center',
+              minHeight: 54,
+            },
+          ]}
         >
-          <SelahAppIconSvg size={18} color={theme.primary} />
-          {/* FIX 2 — one single-line Text directly inside the row. No nested,
-              un-sized View that can collapse to 0px on Android. */}
-          <Text
-            numberOfLines={1}
-            ellipsizeMode="tail"
-            style={styles.versionBadgeText}
-          >
-            {versionBadgeLabel}
-          </Text>
-        </ScalePressable>
-        <View style={styles.headerRightControls}>
           <ScalePressable
-            style={[styles.readChip, markReadLabel === '✓ Read' ? styles.readChipDone : null]}
-            onPress={handleMarkReadPress}
-            android_ripple={null}
             accessibilityRole="button"
-            accessibilityLabel={markReadLabel === '✓ Read' ? 'Mark as unread' : 'Mark as read'}
+            accessibilityLabel="Choose book"
+            onPress={() => setStep('Book')}
+            style={kit.tap}
+          >
+            <Glyph name="book" color={theme.primary} size={25} />
+          </ScalePressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={versionBadgeLabel}
+            onPress={() => setSwitcherOpen(true)}
+            onLongPress={() => router.navigate('/bibles')}
+            style={[kit.row, { flexShrink: 1, minHeight: 44 }]}
           >
             <Text
               numberOfLines={1}
-              style={[
-                styles.readChipText,
-                markReadLabel === '✓ Read' ? styles.readChipTextDone : null,
-              ]}
+              style={{ flexShrink: 1, fontSize: 15, color: theme.textMuted, fontWeight: '600' }}
             >
-              {markReadLabel}
+              {activeShortName}
             </Text>
-          </ScalePressable>
+            <Glyph name="down" size={15} color={theme.textMuted} />
+          </Pressable>
           <ScalePressable
-            style={styles.themeToggle}
-            onPress={toggleTheme}
-            android_ripple={null}
             accessibilityRole="button"
-            accessibilityLabel="Toggle dark or light theme"
+            accessibilityLabel="Reading settings"
+            onPress={() => setTypeOpen(true)}
+            style={kit.tap}
           >
-            <SunMoonSvg isDark={themeMode === 'dark'} size={20} color={theme.primary} />
+            <Text style={{ color: theme.primary, fontSize: 20, fontWeight: '500' }}>Aa</Text>
           </ScalePressable>
         </View>
-      </View>
 
-      {/* Row 2 — Chapter Navigation Bar: `< Prev` · live selector · `Next >` */}
-      <View style={styles.chapterNavBar}>
-        <ScalePressable
-          style={[styles.navButton, !canGoPrevious && styles.navButtonDisabled]}
-          onPress={goToPreviousChapter}
-          disabled={!canGoPrevious}
-          android_ripple={null}
-          accessibilityRole="button"
-          accessibilityLabel="Previous chapter"
+        <View
+          style={[
+            kit.row,
+            {
+              width: '100%',
+              maxWidth: 770,
+              alignSelf: 'center',
+              paddingHorizontal: 8,
+              paddingBottom: screenHeight < 500 ? 3 : 7,
+            },
+          ]}
         >
-          <Text
-            numberOfLines={1}
-            ellipsizeMode="tail"
-            style={styles.navButtonLabel}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Choose book"
+            onPress={() => setStep('Book')}
+            style={{ flexShrink: 1, minHeight: 44, justifyContent: 'center' }}
           >
-            {'< Prev'}
-          </Text>
-        </ScalePressable>
-        <ScalePressable
-          style={[styles.selectorButton, { width: centerPillWidth, maxWidth: centerPillWidth }]}
-          onPress={openPicker}
-          android_ripple={null}
-          accessibilityRole="button"
-          accessibilityLabel="Choose book and chapter"
-        >
-          <Text
-            numberOfLines={1}
-            ellipsizeMode="tail"
-            style={[styles.selectorText, { width: centerPillWidth - 20 }]}
-          >
-            {primaryBookName} {chapter}:{Math.min(currentVisibleVerse, Math.max(totalVerses, 1))}{' '}
-            <Text style={styles.selectorCaret}>▾</Text>
-          </Text>
-          <Text
-            numberOfLines={1}
-            ellipsizeMode="tail"
-            style={[styles.selectorSubText, { width: centerPillWidth - 20 }]}
-          >
-            {totalVerses > 0
-              ? `Verse ${Math.min(currentVisibleVerse, totalVerses)} of ${totalVerses}${
-                  secondaryBookName ? ` · ${secondaryBookName}` : ''
-                }`
-              : `${secondaryBookName || currentBook.englishName} ${chapter}`}
-          </Text>
-        </ScalePressable>
-        <ScalePressable
-          style={[styles.navButton, !canGoNext && styles.navButtonDisabled]}
-          onPress={goToNextChapter}
-          disabled={!canGoNext}
-          android_ripple={null}
-          accessibilityRole="button"
-          accessibilityLabel="Next chapter"
-        >
-          <Text
-            numberOfLines={1}
-            ellipsizeMode="tail"
-            style={styles.navButtonLabel}
-          >
-            {'Next >'}
-          </Text>
-        </ScalePressable>
-      </View>
-
-      {/* Thin progress bar: advances on scroll AND on mark-read */}
-      <View style={styles.chapterProgressTrack}>
-        <View style={[styles.chapterProgressFill, { width: `${progressPercent}%` }]} />
-      </View>
-
-      <FlatList
-        ref={listRef}
-        // Task 4 — version-specific key: a version/chapter switch remounts
-        // the list with a clean render window instead of reusing the old
-        // one's measured rows.
-        key={`reader-${versionId}-${bookId}-${chapter}`}
-        style={styles.verseList}
-        contentContainerStyle={styles.verseListContent}
-        data={verses}
-        keyExtractor={verseKey}
-        renderItem={renderVerse}
-        onViewableItemsChanged={viewableItemsHandler}
-        onScrollToIndexFailed={handleScrollToIndexFailed}
-        viewabilityConfig={CHAPTER_VIEWABILITY_CONFIG}
-        initialNumToRender={15}
-        maxToRenderPerBatch={15}
-        windowSize={5}
-        removeClippedSubviews={Platform.OS === 'android'}
-        ListEmptyComponent={
-          isLoadingChapter ? (
-            <View style={styles.loadingCard}>
-              <ActivityIndicator size="large" color={theme.primary} />
-              <Text style={styles.loadingText}>Loading scripture...</Text>
-            </View>
-          ) : error ? (
-            <View style={styles.errorCard}>
-              <Text style={styles.errorTitle}>Chapter unavailable</Text>
-              <Text style={styles.errorMessage}>Try another Bible version or check your connection.</Text>
-              <ScalePressable
-                style={styles.errorButton}
-                onPress={() => router.navigate('/bibles')}
-                accessibilityRole="button"
-              >
-                <Text style={styles.errorButtonText}>Browse Bible Library</Text>
-              </ScalePressable>
-            </View>
-          ) : undefined
-        }
-        ListFooterComponent={
-          !isLoadingChapter && totalVerses > 0 ? (
-            <Text style={styles.listEndNote}>
-              {secondaryBookName || currentBook.englishName} {chapter} • {totalVerses} verses
-            </Text>
-          ) : undefined
-        }
-      />
-
-      {/* FIX 4 — Floating highlight palette in a centered overlay: count ·
-          5 evenly-distributed color dots · clear, edge to edge. */}
-      {selectedVerses.length > 0 ? (
-        <View style={[styles.highlightBarOverlay, { bottom: Math.max(insets.bottom, 16) }]}>
-          <View style={styles.highlightBar}>
-            <View style={styles.barCountBadge}>
-              <Text numberOfLines={1} style={styles.barCountText}>
-                {selectedVerses.length}
-              </Text>
-            </View>
-            <View style={styles.highlightColors}>
-              {HIGHLIGHT_COLORS.map((color) => {
-                const active = selectedVerses.every(
-                  (verse) => findVerseHighlight(verse)?.color_hex === color.hex,
-                );
-                return (
-                  <ScalePressable
-                    key={color.key}
-                    style={[styles.colorDot, { backgroundColor: color.hex }, active ? styles.colorDotActive : null]}
-                    onPress={() => handleHighlightColor(color.hex)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${color.englishName} highlight`}
-                  >
-                    <Text style={styles.colorDotCheck}>{active ? '✓' : ''}</Text>
-                  </ScalePressable>
-                );
-              })}
-            </View>
-            <Pressable
-              style={styles.highlightBarCloseBtn}
-              onPress={() => setSelectedVerses([])}
-              accessibilityRole="button"
-              accessibilityLabel="Close highlight palette"
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              style={{
+                color: theme.text,
+                fontWeight: '600',
+                fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif',
+                fontSize: screenWidth < 360 ? 23 : 29,
+                letterSpacing: -0.5,
+              }}
             >
-              <Text style={styles.highlightBarClose}>{'✕'}</Text>
-            </Pressable>
-          </View>
+              {primaryBookName}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setStep('Chapter')}
+            accessibilityRole="button"
+            accessibilityLabel="Choose chapter"
+            style={[kit.row, { minHeight: 44, gap: 3 }]}
+          >
+            <Text style={{ color: theme.primary, fontSize: 28, fontWeight: '500' }}>{chapter}</Text>
+            <Glyph name="down" size={15} color={theme.primary} />
+          </Pressable>
+          <View style={{ flex: 1 }} />
+          <Pressable
+            onPress={() => setStep('Verse')}
+            accessibilityRole="button"
+            accessibilityLabel="Choose verse"
+            style={{ minHeight: 44, justifyContent: 'center' }}
+          >
+            <Text style={{ fontSize: 14, fontWeight: '600', color: theme.primary }}>
+              Verse {currentVisibleVerse}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+      <SelectionLine value={progressPercent / 100} color={tones(theme.isDark).lime} />
+      <GestureDetector gesture={pageGesture}>
+        <Animated.View style={[{ flex: 1, backgroundColor: theme.readingBackground }, pageStyle]}>
+          <FlatList<ChapterVerse>
+            ref={listRef}
+            // Task 4 — version-specific key: a version/chapter switch remounts
+            // the list with a clean render window instead of reusing the old
+            // one's measured rows.
+            key={`reader-${versionId}-${bookId}-${chapter}`}
+            style={styles.verseList}
+            contentContainerStyle={styles.verseListContent}
+            data={verses}
+            keyExtractor={verseKey}
+            renderItem={renderVerse}
+            onViewableItemsChanged={viewableItemsHandler}
+            onScrollToIndexFailed={handleScrollToIndexFailed}
+            viewabilityConfig={CHAPTER_VIEWABILITY_CONFIG}
+            initialNumToRender={15}
+            maxToRenderPerBatch={15}
+            windowSize={5}
+            removeClippedSubviews={Platform.OS === 'android'}
+            ListEmptyComponent={
+              isLoadingChapter ? (
+                <View style={styles.loadingCard}>
+                  <ActivityIndicator size="large" color={theme.primary} />
+                  <Text style={styles.loadingText}>Loading scripture...</Text>
+                </View>
+              ) : error ? (
+                <View style={styles.errorCard}>
+                  <Text style={styles.errorTitle}>Chapter unavailable</Text>
+                  <Text style={styles.errorMessage}>{error}</Text>
+                  <Action label="Retry chapter" onPress={() => setRefreshTick((v) => v + 1)} />
+                  <Action label="Choose another book" onPress={() => setStep('Book')} />
+                  <ScalePressable
+                    style={styles.errorButton}
+                    onPress={() => router.navigate('/bibles')}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.errorButtonText}>Browse Bible Library</Text>
+                  </ScalePressable>
+                </View>
+              ) : undefined
+            }
+            ListFooterComponent={
+              !isLoadingChapter && totalVerses > 0 ? (
+                <Text style={styles.listEndNote}>
+                  {secondaryBookName || currentBook.englishName} {chapter} • {totalVerses} verses
+                </Text>
+              ) : undefined
+            }
+          />
+        </Animated.View>
+      </GestureDetector>
+      <View
+        style={[
+          kit.row,
+          {
+            backgroundColor: theme.readingBackground,
+            paddingHorizontal: 18,
+            justifyContent: 'space-between',
+            width: '100%',
+            maxWidth: 780,
+            alignSelf: 'center',
+            minHeight: 50,
+          },
+        ]}
+      >
+        <ScalePressable
+          accessibilityLabel="Previous chapter"
+          accessibilityRole="button"
+          disabled={index <= 0}
+          onPress={() => move(-1)}
+          style={[kit.tap, { opacity: index > 0 ? 1 : 0.24 }]}
+        >
+          <Glyph name="back" color={theme.primary} />
+        </ScalePressable>
+        <ScalePressable
+          accessibilityRole="button"
+          accessibilityLabel={markReadLabel}
+          onPress={handleMarkReadPress}
+          disabled={!totalVerses || isLoadingChapter}
+          style={[kit.row, { minHeight: 44, justifyContent: 'center' }]}
+        >
+          <Glyph
+            name={isChapterRead ? 'check' : 'progress'}
+            color={isChapterRead ? tones(theme.isDark).lime : theme.primary}
+          />
+          <Text
+            style={{
+              color: isChapterRead ? tones(theme.isDark).lime : theme.primary,
+              fontWeight: '600',
+              fontSize: 16,
+            }}
+          >
+            {!selectedVerses.length
+              ? isChapterRead
+                ? 'Chapter read'
+                : 'Mark chapter read'
+              : markReadLabel}
+          </Text>
+        </ScalePressable>
+        <ScalePressable
+          accessibilityLabel="Next chapter"
+          accessibilityRole="button"
+          disabled={!sequence[index + 1] || index < 0}
+          onPress={() => move(1)}
+          style={[kit.tap, { opacity: sequence[index + 1] ? 1 : 0.24 }]}
+        >
+          <Glyph name="next" color={theme.primary} />
+        </ScalePressable>
+      </View>
+      {selectedVerses.length > 0 ? (
+        <View style={[styles.highlightBarOverlay, { bottom: 63 }]}>
+          <Palette>
+            <View style={styles.highlightBar}>
+              <View style={[kit.row, { gap: 12 }]}>
+                <Text style={{ flex: 1, color: theme.text, fontWeight: '700' }}>
+                  {selectedVerses.length} selected
+                </Text>
+                {selectedVerses.some((v) => findVerseHighlight(v)) && (
+                  <Pressable
+                    accessibilityLabel="Remove highlights"
+                    accessibilityRole="button"
+                    style={kit.tap}
+                    onPress={() => handleHighlightColor(null)}
+                  >
+                    <Text style={{ color: theme.textMuted }}>Remove</Text>
+                  </Pressable>
+                )}
+                <Pressable
+                  accessibilityLabel="Clear selection"
+                  accessibilityRole="button"
+                  style={kit.tap}
+                  onPress={() => setSelectedVerses([])}
+                >
+                  <Text style={{ fontWeight: '600', color: theme.primary }}>Cancel</Text>
+                </Pressable>
+              </View>
+              <View style={[kit.row, { justifyContent: 'space-between', minHeight: 46 }]}>
+                <Text style={{ color: theme.textMuted, fontSize: 13 }}>Highlight</Text>
+                {HIGHLIGHT_COLORS.map((color) => {
+                  const active = selectedVerses.every(
+                    (verse) => findVerseHighlight(verse)?.color_hex === color.hex,
+                  );
+                  return (
+                    <ScalePressable
+                      key={color.key}
+                      style={[
+                        styles.colorDot,
+                        { backgroundColor: color.hex },
+                        active ? styles.colorDotActive : null,
+                      ]}
+                      onPress={() => handleHighlightColor(color.hex)}
+                      accessibilityRole="button"
+                      hitSlop={4}
+                      accessibilityState={{ selected: active }}
+                      accessibilityLabel={`${color.englishName} highlight`}
+                    >
+                      <Text style={styles.colorDotCheck}>{active ? '✓' : ''}</Text>
+                    </ScalePressable>
+                  );
+                })}
+              </View>
+            </View>
+          </Palette>
         </View>
       ) : null}
 
-      {/* Book & chapter selector — no dead black gap above the header */}
-      <Modal
-        visible={pickerOpen}
-        animationType="slide"
-        statusBarTranslucent={true}
-        onRequestClose={() => setPickerOpen(false)}
-      >
-        <View style={[styles.pickerScreen, { backgroundColor: theme.background }]}>
-          <View
-            style={[
-              styles.pickerHeader,
-              {
-                // Edge-to-edge: draw under the status bar and pad the header
-                // by the measured status bar / notch height + a 10px breath.
-                paddingTop: topModalInset + 10,
-                paddingBottom: 12,
-                paddingHorizontal: 16,
-              },
-            ]}
-          >
-            {/* 3-column header: ✕ close (book stage) or `< Back` pill left,
-                centered title/subtitle middle, invisible 78px balance spacer
-                right. `‹ Back` can never wrap onto two lines. */}
-            <View style={styles.pickerHeaderSide}>
-              {pickerStage === 'books' ? (
-                <ScalePressable
-                  style={styles.pickerIconButton}
-                  onPress={() => setPickerOpen(false)}
-                  accessibilityRole="button"
-                  accessibilityLabel="Close book selector"
-                >
-                  <Text style={styles.pickerClose}>✕</Text>
-                </ScalePressable>
-              ) : pickerStage === 'chapters' && pickerBook ? (
-                <ScalePressable
-                  style={styles.pickerHeaderPill}
-                  onPress={() => setPickerStage('books')}
-                  accessibilityRole="button"
-                  accessibilityLabel="Back to book list"
-                >
-                  <Text numberOfLines={1} style={styles.pickerBack}>‹ Back</Text>
-                </ScalePressable>
-              ) : null}
-            </View>
-            {/* Center — book title + read-progress subtitle */}
-            <View style={styles.pickerHeaderCenter}>
-              <Text numberOfLines={1} style={styles.pickerTitle}>
-                {pickerStage === 'books'
-                  ? 'Select a Book'
-                  : localizedBook(pickerBook?.id ?? bookId).primaryName}
-              </Text>
-              <Text numberOfLines={1} style={styles.pickerHeaderSubtitle}>
-                {pickerStage === 'books'
-                  ? `${pickerBooks.length} books • ${activeShortName}`
-                  : `${pickerReadCounts[pickerBook?.id ?? bookId] ?? 0}/${pickerChapterCount} read • tap to toggle • ${activeShortName}`}
-              </Text>
-            </View>
-            {/* Right — invisible balance spacer (no second button) */}
-            <View style={styles.pickerHeaderSide} />
-          </View>
-
-          {pickerStage === 'books' || pickerBook === null ? (
-            <View style={{ flex: 1 }}>
-              <View style={styles.bookSearchRow}>
-                <TextInput
-                  style={styles.bookSearchInput}
-                  placeholder="Search books..."
-                  placeholderTextColor={theme.isDark ? '#8E8E93' : '#687076'}
-                  value={bookSearchQuery}
-                  onChangeText={setBookSearchQuery}
-                  autoCorrect={false}
-                />
-                {bookSearchQuery.length > 0 ? (
-                  <Pressable
-                    style={styles.searchClearBtn}
-                    onPress={() => setBookSearchQuery('')}
-                    accessibilityRole="button"
-                    accessibilityLabel="Clear book search"
-                  >
-                    <Text style={styles.searchClearText}>✕</Text>
-                  </Pressable>
-                ) : null}
-              </View>
-              <ScrollView contentContainerStyle={styles.pickerBookList}>
-                {filteredBooks ? (
-                  filteredBooks.map(({ book, manifest }) => {
-                    const isCurrent = book.id === bookId;
-                    return (
-                      <ScalePressable
-                        key={book.id}
-                        style={[styles.pickerBookRow, isCurrent ? styles.pickerBookRowActive : null]}
-                        onPress={() => {
-                          setPickerBook(book);
-                          setPickerChapterCount(manifest.chapters);
-                          setPickerStage('chapters');
-                          loadPickerReadCount(book.id);
-                        }}
-                        accessibilityRole="button"
-                        accessibilityLabel={`${manifest.englishName || manifest.nativeName}, ${manifest.chapters} chapters`}
-                      >
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            styles.pickerBookPrimary,
-                            isCurrent ? styles.pickerBookTextActive : null,
-                          ]}
-                        >
-                          {manifest.nativeName}
-                        </Text>
-                        {/* FIX 4 — the version's own native name on the left,
-                            canonical English name on the right. */}
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            styles.pickerBookSecondary,
-                            isCurrent ? styles.pickerBookTextActive : null,
-                          ]}
-                        >
-                          {manifest.englishName}
-                        </Text>
-                      </ScalePressable>
-                    );
-                  })
-                ) : (
-                  ([
-                    { key: 'ot', label: activeBookNames.otLabel, books: oldTestamentBooks },
-                    { key: 'nt', label: activeBookNames.ntLabel, books: newTestamentBooks },
-                  ] as const).map((section) => {
-                    // FIX 4 — render each testament section only when the
-                    // active version actually carries books in that range.
-                    if (section.books.length === 0) return null;
-                    return (
-                      <View key={section.key}>
-                        <Text style={styles.pickerSectionLabel}>{section.label}</Text>
-                        {section.books.map(({ book, manifest }) => {
-                          const isCurrent = book.id === bookId;
-                          return (
-                            <ScalePressable
-                              key={book.id}
-                              style={[styles.pickerBookRow, isCurrent ? styles.pickerBookRowActive : null]}
-                              onPress={() => {
-                                setPickerBook(book);
-                                setPickerChapterCount(manifest.chapters);
-                                setPickerStage('chapters');
-                                loadPickerReadCount(book.id);
-                              }}
-                              accessibilityRole="button"
-                              accessibilityLabel={`${manifest.englishName || manifest.nativeName}, ${manifest.chapters} chapters`}
-                            >
-                              <Text
-                                numberOfLines={1}
-                                style={[
-                                  styles.pickerBookPrimary,
-                                  isCurrent ? styles.pickerBookTextActive : null,
-                                ]}
-                              >
-                                {manifest.nativeName}
-                              </Text>
-                              <Text
-                                numberOfLines={1}
-                                style={[
-                                  styles.pickerBookSecondary,
-                                  isCurrent ? styles.pickerBookTextActive : null,
-                                ]}
-                              >
-                                {manifest.englishName}
-                              </Text>
-                            </ScalePressable>
-                          );
-                        })}
-                      </View>
-                    );
-                  })
-                )}
-              </ScrollView>
-            </View>
-          ) : (
-            <ScrollView contentContainerStyle={styles.pickerChapterWrap}>
-              <View style={styles.chapterGrid}>
-                {Array.from({ length: pickerChapterCount }, (_, index) => index + 1).map(
-                  (chapterNumber) => {
-                    const isCurrent = pickerBook.id === bookId && chapterNumber === chapter;
-                    const names = localizedBook(pickerBook.id);
-                    return (
-                      <ScalePressable
-                        key={chapterNumber}
-                        style={[
-                          styles.chapterCell,
-                          { width: tileWidth, height: 50, borderRadius: 14 },
-                          isCurrent ? styles.chapterCellActive : null,
-                        ]}
-                        onPress={() => selectChapter(pickerBook.id, chapterNumber)}
-                        accessibilityRole="button"
-                        accessibilityLabel={`${names.secondaryName || names.primaryName} chapter ${chapterNumber}`}
-                      >
-                        <Text style={[styles.chapterCellText, isCurrent ? styles.chapterCellTextActive : null]}>
-                          {chapterNumber}
-                        </Text>
-                      </ScalePressable>
-                    );
-                  },
-                )}
-              </View>
-            </ScrollView>
-          )}
-        </View>
-      </Modal>
-
-      {/* Quick version switcher (top-left pill): every version on this device */}
-      <Modal visible={switcherOpen} transparent animationType="fade" onRequestClose={() => setSwitcherOpen(false)}>
-        <View style={[styles.switcherOverlay, { paddingTop: topModalInset }]}>
-          <Pressable style={styles.switcherTouch} onPress={() => setSwitcherOpen(false)} />
-          <View style={styles.switcherCard}>
-            <View style={styles.switcherHeader}>
-              <Text style={styles.switcherTitle}>Choose Version</Text>
-              <Pressable
-                onPress={() => {
-                  setSwitcherOpen(false);
-                  router.push('/(tabs)/bibles');
-                }}
-                accessibilityRole="button"
-                accessibilityLabel="Open full version manager"
-              >
-                <Text style={styles.switcherManageText}>Manage</Text>
-              </Pressable>
-            </View>
-            <ScrollView style={styles.switcherList} contentContainerStyle={styles.switcherListContent}>
-              {installedVersions.map((meta) => {
-                const active = meta.id === normalizeVersionId(versionId);
-                return (
-                  <ScalePressable
-                    key={meta.id}
-                    style={[styles.switcherRow, active ? styles.versionRowActive : null]}
-                    onPress={() => handleSwitchVersion(meta)}
-                    accessibilityRole="button"
-                    accessibilityLabel={active ? `Already reading ${meta.shortName}` : `Read with ${meta.shortName}`}
-                  >
-                    <View style={styles.switcherLanguageBadge}>
-                      <Text style={styles.switcherLanguageText}>
-                        {meta.language || '—'}
-                      </Text>
-                    </View>
-                    <View style={styles.switcherMeta}>
-                      <Text numberOfLines={1} style={styles.switcherName}>
-                        {meta.name}
-                      </Text>
-                      <Text numberOfLines={1} style={styles.switcherSub}>
-                        {meta.shortName}
-                      </Text>
-                    </View>
-                    <Text style={styles.switcherTag}>
-                      {active ? 'Active ✓' : 'Use'}
-                    </Text>
-                  </ScalePressable>
-                );
-              })}
-            </ScrollView>
-            <ScalePressable
-              style={styles.switcherDownloadRow}
+      {step && (
+        <PassageSheet
+          initial={step}
+          books={versionManifest ?? []}
+          version={versionId}
+          book={bookId}
+          chapter={chapter}
+          verse={currentVisibleVerse}
+          onRead={goTo}
+          onClose={() => setStep(null)}
+        />
+      )}
+      {switcherOpen && (
+        <Sheet
+          title="Bible version"
+          onClose={() => setSwitcherOpen(false)}
+          footer={
+            <Action
+              label="Manage & download Bibles"
+              icon="library"
               onPress={() => {
                 setSwitcherOpen(false);
-                router.push('/(tabs)/bibles');
+                router.navigate('/bibles');
               }}
+            />
+          }
+        >
+          {installedVersions.map((meta) => (
+            <Pressable
+              key={meta.id}
+              onPress={() => handleSwitchVersion(meta)}
+              style={[
+                kit.row,
+                {
+                  minHeight: 58,
+                  borderBottomWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.border,
+                },
+              ]}
               accessibilityRole="button"
-              accessibilityLabel="Download more Bible versions"
             >
-              <Text style={styles.switcherDownloadText}>+ Download More Versions</Text>
-            </ScalePressable>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>{meta.name}</Text>
+                <Text style={{ color: theme.textMuted }}>
+                  {meta.language} · {meta.shortName}
+                </Text>
+              </View>
+              {meta.id === versionId && <Glyph name="check" color={theme.primary} />}
+            </Pressable>
+          ))}
+        </Sheet>
+      )}
+      {typeOpen && (
+        <Sheet title="Reading settings" onClose={() => setTypeOpen(false)}>
+          <AppearanceChoices />
+          <Text
+            numberOfLines={4}
+            style={{
+              color: theme.text,
+              fontFamily: scriptureFont,
+              fontSize,
+              lineHeight: Math.ceil(fontSize * 1.64),
+              textAlign: activeVersionIsRtl ? 'right' : 'left',
+              paddingVertical: 10,
+            }}
+          >
+            {verses[0]?.text ?? 'Selah'}
+          </Text>
+          <View style={[kit.row, { justifyContent: 'space-between' }]}>
+            {[16, 19, 22, 26, 30].map((n) => (
+              <Pressable
+                key={n}
+                style={[
+                  kit.tap,
+                  {
+                    backgroundColor: n === fontSize ? theme.primary : theme.surfaceMuted,
+                    borderRadius: 13,
+                  },
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={'Text size ' + n}
+                onPress={() => {
+                  setFontSize(n);
+                  void AsyncStorage.setItem('reader.size', String(n)).catch(() => undefined);
+                }}
+              >
+                <Text
+                  style={{ fontSize: n, color: n === fontSize ? theme.primaryForeground : theme.text }}
+                >
+                  A
+                </Text>
+              </Pressable>
+            ))}
           </View>
-        </View>
-      </Modal>
-
+        </Sheet>
+      )}
       {/* FIX 6 — "Chapter Not in Selected Version": the target version does
           not carry the open book/chapter. Continue on the current version or
           switch to the target's first book (chapter 1, verse 1). The reader
@@ -1543,18 +1390,15 @@ export default function BibleReaderScreen() {
       <Modal
         visible={pendingVersionSwitch !== null}
         transparent
-        animationType="fade"
+        animationType={motion ? 'fade' : 'none'}
         onRequestClose={() => setPendingVersionSwitch(null)}
       >
         <View style={[styles.switcherOverlay, { paddingTop: topModalInset }]}>
-          <Pressable
-            style={styles.switcherTouch}
-            onPress={() => setPendingVersionSwitch(null)}
-          />
+          <Pressable style={styles.switcherTouch} onPress={() => setPendingVersionSwitch(null)} />
           <View style={styles.switcherCard}>
             <Text style={styles.switcherTitle}>Chapter Not in Selected Version</Text>
             <Text style={styles.confirmSwitchText}>
-              {`${activeShortName} does not include this book/chapter. Continue with ${pendingVersionSwitch?.currentShortName ?? 'the current version'} or switch to ${pendingVersionSwitch?.targetShortName ?? 'the new version'}?`}
+              {`${pendingVersionSwitch?.targetShortName} does not include this book/chapter. Continue with ${pendingVersionSwitch?.currentShortName ?? 'the current version'} or switch to ${pendingVersionSwitch?.targetShortName ?? 'the new version'}?`}
             </Text>
             <ScalePressable
               style={styles.confirmSwitchStayButton}
@@ -1582,7 +1426,16 @@ export default function BibleReaderScreen() {
 
       {/* First-launch setup overlay: materializes the 66-book Tamil BSI offline */}
       {setupState !== 'ready' ? (
-        <View style={[styles.setupOverlay, { backgroundColor: theme.background, paddingTop: Math.max(insets.top, 28) + 8, paddingBottom: Math.max(insets.bottom, 16) }]}>
+        <View
+          style={[
+            styles.setupOverlay,
+            {
+              backgroundColor: theme.background,
+              paddingTop: Math.max(insets.top, 28) + 8,
+              paddingBottom: Math.max(insets.bottom, 16),
+            },
+          ]}
+        >
           <SelahAppIconSvg size={84} color={theme.primary} />
           <Text style={[styles.setupTitle, { color: theme.text }]}>
             Setting up Tamil BSI Bible (66 Books) for Offline Reading...
@@ -1619,211 +1472,9 @@ export default function BibleReaderScreen() {
 }
 
 // ---------------------------------------------------------------------------
-// VerseRow — memoized verse item driven ONLY by primitive props (plus stable
-// callbacks), so the big scripture FlatList re-renders the two or three rows
-// that changed instead of the whole chapter (fixes the VirtualizedList
-// "large list that is slow to update" warning).
-// ---------------------------------------------------------------------------
-
-interface VerseRowProps {
-  verseNumber: number;
-  verseText: string;
-  isSelected: boolean;
-  isRead: boolean;
-  highlightColor: string | null;
-  isDark: boolean;
-  /** Hebrew / RTL versions mirror the row and right-align the text. */
-  rtl: boolean;
-  styles: ReturnType<typeof makeStyles>;
-  onPress: (verse: number) => void;
-}
-
-const VerseRow = memo(function VerseRow({
-  verseNumber,
-  verseText,
-  isSelected,
-  isRead,
-  highlightColor,
-  isDark,
-  rtl,
-  styles,
-  onPress,
-}: VerseRowProps) {
-  const highlightStyle = highlightColor ? getHighlightStyle(highlightColor, isDark) : null;
-  return (
-    <Pressable
-      style={[
-        styles.verseRow,
-        highlightStyle
-          ? {
-              backgroundColor: highlightStyle.backgroundColor,
-              borderLeftWidth: 3,
-              borderLeftColor: highlightStyle.borderColor,
-            }
-          : null,
-        isSelected ? styles.verseRowSelected : null,
-      ]}
-      onPress={() => onPress(verseNumber)}
-      accessibilityRole="button"
-      accessibilityLabel={`Verse ${verseNumber}${isSelected ? ', selected' : ''}${isRead ? ', read' : ''}`}
-      accessibilityState={{ selected: isSelected }}
-    >
-      <View style={[styles.verseLine, rtl ? styles.verseLineRtl : null]}>
-        {/* Symmetric 32x28 badge wrap: the 28x28 verse badge never resizes, and
-            the read check sits outside it so digits keep their position. */}
-        <View style={styles.verseBadgeWrap}>
-          <View style={[styles.verseBadge, isRead ? styles.verseBadgeRead : null]}>
-            <Text style={[styles.verseNumber, isRead ? styles.verseNumberRead : null]}>
-              {verseNumber}
-            </Text>
-          </View>
-          {isRead ? (
-            <View style={[styles.verseReadCheckBadge, isDark ? styles.verseReadCheckBadgeDark : null]}>
-              <Svg width={7} height={7} viewBox="0 0 12 12">
-                <Path
-                  d="M2.5 6L5 8.5L9.5 3.5"
-                  stroke="#FFFFFF"
-                  strokeWidth={1.8}
-                  fill="none"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </Svg>
-            </View>
-          ) : null}
-        </View>
-        <Text
-          style={[
-            styles.verseText,
-            highlightStyle ? { color: highlightStyle.textColor } : null,
-            rtl ? styles.verseTextRtl : null,
-          ]}
-        >
-          {verseText}
-        </Text>
-      </View>
-    </Pressable>
-  );
-});
-
 function makeStyles(theme: AppTheme) {
   return StyleSheet.create({
     screen: { flex: 1 },
-    // Row 1 — Top Header (status-bar inset is the inline paddingTop)
-    headerRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      width: '100%',
-      minHeight: 48,
-      paddingHorizontal: 14,
-      paddingBottom: 6,
-      backgroundColor: theme.surface,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: theme.border,
-    },
-    headerRightControls: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      flexShrink: 0,
-    },
-    versionBadge: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      height: 40,
-      minWidth: 135,
-      paddingHorizontal: 12,
-      borderRadius: 20,
-      gap: 7,
-      backgroundColor: theme.surface,
-      borderWidth: 1,
-      borderColor: theme.border,
-    },
-    versionBadgeText: {
-      fontSize: 13.5,
-      fontWeight: '700',
-      color: theme.text,
-      flexShrink: 1,
-    },
-    readChip: {
-      height: 36,
-      paddingHorizontal: 12,
-      borderRadius: 18,
-      justifyContent: 'center',
-      borderWidth: 1,
-      borderColor: theme.primary,
-      backgroundColor: theme.surfaceMuted,
-    },
-    readChipDone: { backgroundColor: theme.surfaceMuted, borderColor: theme.border },
-    readChipText: { color: theme.primary, fontSize: 12, fontWeight: '700' },
-    readChipTextDone: { color: '#16A34A' },
-    themeToggle: {
-      width: 36,
-      height: 36,
-      borderRadius: 999,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surfaceMuted,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    // Row 2 — Chapter Navigation Bar (FIX 2): the bar adds up to exactly
-    // `sideBtnWidth + gap + centerPillWidth + gap + sideBtnWidth + rowPadding`
-    // because every child is sized with explicit pixels, so `Next >` can never
-    // be pushed off-screen.
-    chapterNavBar: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      width: '100%',
-      paddingHorizontal: 12,
-      paddingVertical: 6,
-      gap: 8,
-      backgroundColor: theme.surface,
-    },
-    navButton: {
-      width: 66,
-      height: 42,
-      borderRadius: 12,
-      alignItems: 'center',
-      justifyContent: 'center',
-      flexShrink: 0,
-      backgroundColor: theme.surfaceMuted,
-    },
-    navButtonDisabled: { opacity: 0.35 },
-    navButtonLabel: {
-      color: theme.text,
-      fontSize: 13,
-      lineHeight: 16,
-      fontWeight: '700',
-      textAlign: 'center',
-    },
-    selectorButton: {
-      height: 44,
-      borderRadius: 14,
-      paddingHorizontal: 10,
-      alignItems: 'center',
-      justifyContent: 'center',
-      overflow: 'hidden',
-      backgroundColor: theme.surfaceMuted,
-    },
-    selectorText: {
-      color: theme.text,
-      fontSize: 16,
-      lineHeight: 22,
-      fontWeight: '700',
-      textAlign: 'center',
-    },
-    selectorSubText: {
-      color: theme.textMuted,
-      fontSize: 11,
-      lineHeight: 15,
-      fontWeight: '600',
-      textAlign: 'center',
-    },
-    selectorCaret: { color: theme.textMuted, fontSize: 12 },
-    // Thin static progress bar under Row 2
     chapterProgressTrack: {
       height: 3,
       width: '100%',
@@ -1837,35 +1488,6 @@ function makeStyles(theme: AppTheme) {
       height: '100%',
       borderRadius: 99,
       backgroundColor: theme.primary,
-    },
-    bookSearchRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      marginHorizontal: 14,
-      marginTop: 8,
-      marginBottom: 6,
-      height: 42,
-      backgroundColor: theme.surfaceMuted,
-      borderRadius: 12,
-      borderWidth: 1,
-      borderColor: theme.border,
-      paddingHorizontal: 12,
-    },
-    bookSearchInput: {
-      flex: 1,
-      height: 40,
-      fontSize: 14,
-      color: theme.text,
-    },
-    searchClearBtn: {
-      padding: 6,
-      justifyContent: 'center',
-      alignItems: 'center',
-    },
-    searchClearText: {
-      fontSize: 14,
-      color: theme.textMuted,
-      fontWeight: '600',
     },
     switcherOverlay: {
       flex: 1,
@@ -1961,8 +1583,15 @@ function makeStyles(theme: AppTheme) {
       paddingHorizontal: 12,
     },
     switcherDownloadText: { color: theme.primary, fontSize: 14, fontWeight: '700' },
-    verseList: { flex: 1 },
-    verseListContent: { paddingHorizontal: 14, paddingTop: 8, paddingBottom: 96 },
+    verseList: { flex: 1, backgroundColor: theme.readingBackground },
+    verseListContent: {
+      width: '100%',
+      maxWidth: 770,
+      alignSelf: 'center',
+      paddingHorizontal: 16,
+      paddingTop: 14,
+      paddingBottom: 122,
+    },
     loadingCard: {
       marginTop: 32,
       alignItems: 'center',
@@ -1980,58 +1609,6 @@ function makeStyles(theme: AppTheme) {
       textAlign: 'center',
       paddingTop: 10,
     },
-    verseRow: {
-      paddingVertical: 7,
-      paddingHorizontal: 6,
-      borderRadius: 8,
-    },
-    verseRowSelected: { backgroundColor: theme.surfaceMuted },
-    verseLine: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
-    // Hebrew versions: mirror the row so the verse badge sits on the right
-    // and the text block right-aligns with RTL typography.
-    verseLineRtl: { flexDirection: 'row-reverse' },
-    // Fixed 32x28 wrap so the digit badge never resizes; check floats outside.
-    verseBadgeWrap: {
-      width: 32,
-      height: 28,
-      alignItems: 'flex-start',
-      justifyContent: 'flex-start',
-      marginRight: 12,
-      marginTop: 2,
-    },
-    verseBadge: {
-      width: 28,
-      height: 28,
-      borderRadius: 9,
-      backgroundColor: theme.surface,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: theme.border,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    verseBadgeRead: {
-      backgroundColor: theme.isDark ? 'rgba(16,185,129,0.18)' : '#D1FAE5',
-      borderWidth: 1.5,
-      borderColor: '#10B981',
-    },
-    verseNumber: { color: theme.primary, fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] },
-    verseNumberRead: { color: '#059669' },
-    verseReadCheckBadge: {
-      position: 'absolute',
-      top: -4,
-      right: -4,
-      width: 12,
-      height: 12,
-      borderRadius: 6,
-      backgroundColor: '#10B981',
-      borderWidth: 1,
-      borderColor: theme.surface,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    verseReadCheckBadgeDark: { borderColor: theme.background },
-    verseText: { flex: 1, fontSize: 17, lineHeight: 28, color: theme.text },
-    verseTextRtl: { textAlign: 'right', writingDirection: 'rtl' },
     errorCard: {
       marginTop: 24,
       borderRadius: 12,
@@ -2052,53 +1629,19 @@ function makeStyles(theme: AppTheme) {
       paddingVertical: 8,
     },
     errorButtonText: { color: theme.primaryForeground, fontWeight: '600', fontSize: 14 },
-    // FIX 4 — full-width overlay wrapper; the pill inside is centered and
-    // distributes count · dots · clear evenly from edge to edge.
-    highlightBarOverlay: {
-      position: 'absolute',
-      left: 16,
-      right: 16,
-      alignItems: 'center',
-    },
+    highlightBarOverlay: { position: 'absolute', left: 10, right: 10, alignItems: 'center' },
     highlightBar: {
-      width: '100%',
-      maxWidth: 420,
-      height: 56,
-      paddingHorizontal: 18,
-      borderRadius: 28,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
+      paddingHorizontal: 14,
+      paddingBottom: 6,
+      borderRadius: 22,
       backgroundColor: theme.surface,
       borderWidth: 1,
       borderColor: theme.border,
-      elevation: 6,
+      elevation: 5,
       shadowColor: '#000',
-      shadowOpacity: 0.14,
+      shadowOpacity: 0.12,
       shadowRadius: 10,
       shadowOffset: { width: 0, height: 4 },
-    },
-    barCountBadge: {
-      minWidth: 28,
-      height: 28,
-      borderRadius: 14,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: theme.primary,
-      paddingHorizontal: 6,
-    },
-    barCountText: {
-      color: theme.primaryForeground,
-      fontSize: 13,
-      fontWeight: '700',
-      fontVariant: ['tabular-nums'],
-    },
-    highlightColors: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-evenly',
-      flex: 1,
-      marginHorizontal: 12,
     },
     colorDot: {
       width: 32,
@@ -2114,124 +1657,6 @@ function makeStyles(theme: AppTheme) {
       borderWidth: 2,
     },
     colorDotCheck: { fontSize: 14, fontWeight: '800', color: '#1B1F27' },
-    highlightBarCloseBtn: {
-      width: 32,
-      height: 32,
-      borderRadius: 16,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    highlightBarClose: { color: theme.textMuted, fontSize: 15, fontWeight: '700' },
-    pickerScreen: { flex: 1 },
-    // Unified 3-column non-overlapping modal header (✕ · title · `< Back`)
-    pickerHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 10,
-      backgroundColor: theme.surface,
-      borderBottomWidth: 1,
-      borderBottomColor: theme.border,
-    },
-    // LEFT/RIGHT columns: 78px min keeps the centered title truly centered
-    // while giving the ‹ Back pill all the width it needs (never wraps).
-    pickerHeaderSide: {
-      minWidth: 78,
-      alignItems: 'flex-start',
-      justifyContent: 'center',
-      flexShrink: 0,
-    },
-    pickerIconButton: {
-      width: 38,
-      height: 38,
-      borderRadius: 19,
-      backgroundColor: theme.surface,
-      borderWidth: 1,
-      borderColor: theme.border,
-      alignItems: 'center',
-      justifyContent: 'center',
-      flexShrink: 0,
-    },
-    pickerHeaderCenter: {
-      flex: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 6,
-    },
-    pickerHeaderSubtitle: {
-      color: theme.textMuted,
-      fontSize: 12,
-      fontWeight: '600',
-      textAlign: 'center',
-      marginTop: 2,
-    },
-    pickerHeaderPill: {
-      minWidth: 78,
-      height: 36,
-      paddingHorizontal: 12,
-      borderRadius: 18,
-      backgroundColor: theme.surface,
-      borderWidth: 1,
-      borderColor: theme.border,
-      alignItems: 'center',
-      justifyContent: 'center',
-      flexShrink: 0,
-    },
-    pickerClose: { color: theme.text, fontSize: 17, fontWeight: '700', lineHeight: 20 },
-    pickerTitle: {
-      color: theme.text,
-      fontSize: 17,
-      fontWeight: '800',
-      textAlign: 'center',
-    },
-    pickerBack: { color: theme.primary, fontSize: 14, fontWeight: '700', flexShrink: 0 },
-    pickerBookList: { paddingHorizontal: 16, paddingTop: 2, paddingBottom: 28 },
-    pickerSectionLabel: {
-      color: theme.textMuted,
-      fontSize: 13,
-      fontWeight: '700',
-      marginTop: 4,
-      marginBottom: 6,
-    },
-    pickerBookRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      paddingVertical: 10,
-      paddingHorizontal: 8,
-      borderRadius: 8,
-    },
-    pickerBookRowActive: { backgroundColor: theme.surfaceMuted },
-    pickerBookPrimary: { flex: 1, color: theme.text, fontSize: 16, fontWeight: '600' },
-    pickerBookSecondary: {
-      flex: 1,
-      color: theme.textMuted,
-      fontSize: 14,
-      textAlign: 'right',
-    },
-    pickerBookTextActive: { color: theme.primary, fontWeight: '700' },
-    pickerChapterWrap: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 32 },
-    // Rounded squircle 5-column chapter tiles (unified with Progress tab)
-    chapterGrid: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 10,
-    },
-    chapterCell: {
-      borderWidth: 1.5,
-      borderColor: theme.isDark ? '#283548' : '#E2E8F0',
-      backgroundColor: theme.isDark ? '#172033' : '#F1F5F9',
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    chapterCellActive: { backgroundColor: theme.primary, borderColor: theme.primary },
-    chapterCellText: {
-      color: theme.text,
-      fontSize: 16,
-      fontWeight: '600',
-      fontVariant: ['tabular-nums'],
-    },
-    chapterCellTextActive: { color: '#FFFFFF', fontWeight: '800' },
     setupOverlay: {
       position: 'absolute',
       top: 0,

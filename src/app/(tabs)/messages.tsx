@@ -1,8 +1,10 @@
+import { kit, Glyph } from '@/components/FieldKit';
+import { tones } from '@/constants/colors';
 /**
  * Tab 3: Sermon messages.
  *
  * Screen 1 — list of saved preached messages sorted by date, with a compact
- * top bar (theme toggle right, calendar date filter) and "+ New Message".
+ * top bar (theme toggle right, calendar date filter) and "+ New sermon note".
  *
  * Screen 2 — message editor. Title / Preacher / Date inputs; the date
  * defaults to today and a calendar button beside it opens the
@@ -11,7 +13,7 @@
  *   '+ Point'    → serial point auto-numbered `1.` `2.` `3.` across the whole
  *                  message (numbering survives deletions), tap-to-highlight
  *                  in one of the five minimal pastel colors
- *   '+ Add Bible Verse' → the universal VersePickerModal
+ *   '+ Verse' → the universal VersePickerModal
  *                  (Version → Book → Chapter → Verse + quick sub-note)
  *                  inserting the scripture text via `loadChapterVerses()`
  *                  plus a dedicated note box underneath the block.
@@ -22,16 +24,7 @@
  */
 
 import { useCallback, useMemo, useState } from 'react';
-import {
-  Alert,
-  LayoutAnimation,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useAppTheme } from '@/constants/ThemeContext';
 import { HIGHLIGHT_COLORS, getHighlightStyle, type AppTheme } from '@/constants/colors';
@@ -49,12 +42,11 @@ import {
   type MessageRow,
 } from '@/db/database';
 import AppHeader from '@/components/AppHeader';
-import AnimatedCard from '@/components/AnimatedCard';
 import PremiumCalendarModal, { todayIsoDate } from '@/components/PremiumCalendarModal';
 import VersePickerModal, { type VersePickResult } from '@/components/VersePickerModal';
 import { ParsedVerseRows, formatVersesForStorage } from '@/components/VerseRows';
 import { isRtlVersionLabel } from '@/constants/books';
-import { CalendarSvg, SermonNotesSvg } from '@/components/SvgIcons';
+import { CalendarSvg } from '@/components/SvgIcons';
 import SerialBadge from '@/components/SerialBadge';
 import { ScalePressable } from '@/components/ScalePressable';
 
@@ -128,13 +120,7 @@ export default function MessagesScreen() {
     );
   }
 
-  return (
-    <MessagesListScreen
-      theme={theme}
-      styles={styles}
-      onOpenMessage={setEditingId}
-    />
-  );
+  return <MessagesListScreen theme={theme} styles={styles} onOpenMessage={setEditingId} />;
 }
 
 // ---------------------------------------------------------------------------
@@ -150,6 +136,7 @@ function MessagesListScreen({
   styles: ReturnType<typeof makeStyles>;
   onOpenMessage: (id: number) => void;
 }) {
+  const [search, setSearch] = useState('');
   const [messages, setMessages] = useState<MessageRow[]>([]);
   /** null = All Dates; otherwise filter by message_date. */
   const [filterDate, setFilterDate] = useState<string | null>(null);
@@ -167,9 +154,18 @@ function MessagesListScreen({
 
   const handleNewMessage = useCallback(() => {
     const newId = createMessage({
-      title: 'New Message',
+      title: 'New note',
       preacher: null,
       message_date: todayIsoDate(),
+    });
+    addMessageBlock({
+      message_id: newId,
+      serial_no: 1,
+      block_type: 'point',
+      content: '',
+      verse_ref: null,
+      verse_note: null,
+      highlight_color: null,
     });
     onOpenMessage(newId);
   }, [onOpenMessage]);
@@ -177,7 +173,7 @@ function MessagesListScreen({
   const handleDeleteMessage = useCallback(
     (message: MessageRow) => {
       Alert.alert(
-        'Delete message?',
+        'Delete note?',
         `${message.title}${message.message_date ? ` · ${message.message_date}` : ''}`,
         [
           { text: 'Cancel', style: 'cancel' },
@@ -185,7 +181,6 @@ function MessagesListScreen({
             text: 'Delete',
             style: 'destructive',
             onPress: () => {
-              LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
               deleteMessage(message.id);
               reload();
             },
@@ -197,37 +192,39 @@ function MessagesListScreen({
   );
 
   const filtered = useMemo(
-    () => (filterDate ? messages.filter((m) => m.message_date === filterDate) : messages),
-    [filterDate, messages],
+    () =>
+      messages.filter(
+        (m) =>
+          (!filterDate || m.message_date === filterDate) &&
+          [m.title, m.preacher, m.message_date]
+            .join(' ')
+            .toLowerCase()
+            .includes(search.trim().toLowerCase()),
+      ),
+    [filterDate, messages, search],
   );
 
   return (
-    <View
-      style={[
-        styles.screen,
-        { backgroundColor: theme.background },
-      ]}
-    >
+    <View style={[styles.screen, { backgroundColor: theme.background }]}>
       <AppHeader
-        title="Preached Messages"
+        title="Notes"
         right={
           <ScalePressable
             style={[styles.headerIconButton, filterDate ? styles.headerIconButtonActive : null]}
             onPress={() => setCalendarOpen(true)}
             accessibilityRole="button"
-            accessibilityLabel="Filter messages by date"
+            accessibilityLabel="Filter notes by date"
           >
-            <CalendarSvg
-              size={18}
-              color={filterDate ? theme.primaryForeground : theme.primary}
-            />
+            <CalendarSvg size={18} color={filterDate ? theme.primaryForeground : theme.primary} />
           </ScalePressable>
         }
       />
 
       {filterDate ? (
         <View style={styles.datedFilterBar}>
-          <Text numberOfLines={1} style={styles.datedFilterLabel}>Showing: {filterDate}</Text>
+          <Text numberOfLines={1} style={styles.datedFilterLabel}>
+            Showing: {filterDate}
+          </Text>
           <ScalePressable
             onPress={() => setFilterDate(null)}
             accessibilityRole="button"
@@ -238,27 +235,40 @@ function MessagesListScreen({
         </View>
       ) : null}
 
-      <ScrollView contentContainerStyle={styles.listContent}>
-        <ScalePressable
-          style={styles.newButtonWide}
-          onPress={handleNewMessage}
-          accessibilityRole="button"
-          accessibilityLabel="Create a new message"
-        >
-          <Text style={styles.newButtonWideText}>+ New Message</Text>
-        </ScalePressable>
-
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.listContent}>
+        {(messages.length > 0 || !!search) && (
+          <TextInput
+            underlineColorAndroid="transparent"
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Find a title, speaker or date"
+            placeholderTextColor={theme.textMuted}
+            accessibilityLabel="Find sermon notes"
+            style={{
+              borderRadius: 14,
+              paddingHorizontal: 15,
+              minHeight: 48,
+              fontSize: 16,
+              color: theme.text,
+              backgroundColor: theme.surfaceMuted,
+              marginBottom: 10,
+            }}
+          />
+        )}
         {filtered.length === 0 ? (
-          <AnimatedCard>
+          <View>
             <View style={styles.emptyCard}>
-              <SermonNotesSvg size={72} color={theme.textMuted} />
-              <Text style={styles.emptyTitle}>No messages yet</Text>
+              <Glyph name="notes" size={58} color={tones(theme.isDark).gold} />
+              <Text style={styles.emptyTitle}>
+                {search ? 'No matching notes' : 'No sermon notes yet'}
+              </Text>
               <Text style={styles.emptyMessage}>
-                Tap “+ New Message” to start taking sermon notes with points,
-                headings and scripture verses.
+                {search
+                  ? 'Try a different speaker, title or date.'
+                  : 'Capture a message, a verse or a thought as you listen.'}
               </Text>
             </View>
-          </AnimatedCard>
+          </View>
         ) : (
           filtered.map((message) => (
             <View key={message.id} style={styles.messageCard}>
@@ -266,19 +276,21 @@ function MessagesListScreen({
                 style={styles.messageCardBody}
                 onPress={() => onOpenMessage(message.id)}
                 accessibilityRole="button"
-                accessibilityLabel={`Open message ${message.title}`}
+                accessibilityLabel={`Open note ${message.title}`}
               >
                 <Text numberOfLines={1} style={styles.messageTitle}>
                   {message.title}
                 </Text>
                 <View style={styles.messageMetaRow}>
                   <Text numberOfLines={1} style={styles.messageMeta}>
-                    {message.preacher ? `👤 ${message.preacher}` : '👤 —'}
+                    {message.preacher ? message.preacher : 'Speaker not recorded'}
                   </Text>
                   <View style={styles.messageDateMeta}>
                     <CalendarSvg size={14} color={theme.textMuted} />
                     <Text numberOfLines={1} style={styles.messageDateText}>
-                      {formatMessageDate((message as any).date || message.message_date || message.created_at)}
+                      {formatMessageDate(
+                        (message as any).date || message.message_date || message.created_at,
+                      )}
                     </Text>
                   </View>
                 </View>
@@ -288,7 +300,7 @@ function MessagesListScreen({
                 hitSlop={8}
                 onPress={() => handleDeleteMessage(message)}
                 accessibilityRole="button"
-                accessibilityLabel={`Delete message ${message.title}`}
+                accessibilityLabel={`Delete note ${message.title}`}
               >
                 <Text style={styles.messageDeleteIcon}>✕</Text>
               </Pressable>
@@ -296,7 +308,38 @@ function MessagesListScreen({
           ))
         )}
       </ScrollView>
-
+      <View
+        style={{
+          paddingHorizontal: 22,
+          paddingVertical: 9,
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }}
+      >
+        <Text style={{ color: theme.textMuted, fontSize: 14 }}>
+          {messages.length} {messages.length === 1 ? 'sermon' : 'sermons'}
+        </Text>
+        <ScalePressable
+          onPress={handleNewMessage}
+          accessibilityRole="button"
+          accessibilityLabel="New sermon note"
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            backgroundColor: tones(theme.isDark).gold,
+            borderRadius: 24,
+            paddingHorizontal: 17,
+            minHeight: 48,
+          }}
+        >
+          <Glyph name="pencil" size={20} color={theme.isDark ? '#171000' : 'white'} />
+          <Text style={{ color: theme.isDark ? '#171000' : 'white', fontSize: 16, fontWeight: '600' }}>
+            New note
+          </Text>
+        </ScalePressable>
+      </View>
       <PremiumCalendarModal
         visible={calendarOpen}
         selectedDate={filterDate ?? todayIsoDate()}
@@ -305,7 +348,7 @@ function MessagesListScreen({
         markedDates={messages
           .map((message) => message.message_date)
           .filter((date): date is string => typeof date === 'string')}
-        title="Filter Messages by Date"
+        title="Filter notes by date"
       />
     </View>
   );
@@ -326,39 +369,34 @@ function MessageEditorScreen({
   styles: ReturnType<typeof makeStyles>;
   onClose: () => void;
 }) {
-  const initial = getMessage(messageId);
+  const [initial] = useState(() => getMessage(messageId));
 
-  const [title, setTitle] = useState(initial?.title ?? 'New Message');
+  const [title, setTitle] = useState(initial?.title ?? 'New note');
   const [preacher, setPreacher] = useState(initial?.preacher ?? '');
   const [messageDate, setMessageDate] = useState(initial?.message_date ?? todayIsoDate());
   const [dateModalOpen, setDateModalOpen] = useState(false);
-  const [blocks, setBlocks] = useState<MessageBlockRow[]>(getMessageBlocks(messageId));
+  const [blocks, setBlocks] = useState<MessageBlockRow[]>(() => getMessageBlocks(messageId));
   const [selectedBlockId, setSelectedBlockId] = useState<number | null>(null);
   const [versePickerOpen, setVersePickerOpen] = useState(false);
 
   /** Commit the current title / preacher / date into the messages table. */
   const commitHeaderFields = useCallback((): void => {
     updateMessage(messageId, {
-      title: title.trim() === '' ? 'New Message' : title.trim(),
+      title: title.trim() === '' ? 'New note' : title.trim(),
       preacher: preacher.trim() === '' ? null : preacher.trim(),
       message_date: messageDate.trim() === '' ? null : messageDate.trim(),
     });
   }, [messageDate, messageId, preacher, title]);
 
-  const commitBlockContent = useCallback(
-    (block: MessageBlockRow, content: string) => {
-      setBlocks((previous) => previous.map((row) => (
-        row.id === block.id ? { ...row, content } : row
-      )));
-      updateMessageBlock(block.id, { content });
-    },
-    [],
-  );
+  const commitBlockContent = useCallback((block: MessageBlockRow, content: string) => {
+    setBlocks((previous) => previous.map((row) => (row.id === block.id ? { ...row, content } : row)));
+    updateMessageBlock(block.id, { content });
+  }, []);
 
   const commitBlockNote = useCallback((block: MessageBlockRow, note: string) => {
-    setBlocks((previous) => previous.map((row) => (
-      row.id === block.id ? { ...row, verse_note: note } : row
-    )));
+    setBlocks((previous) =>
+      previous.map((row) => (row.id === block.id ? { ...row, verse_note: note } : row)),
+    );
     updateMessageBlock(block.id, { verse_note: note });
   }, []);
 
@@ -375,7 +413,6 @@ function MessageEditorScreen({
         verse_note: null,
         highlight_color: null,
       });
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       setBlocks(getMessageBlocks(messageId));
       setSelectedBlockId(type === 'point' ? newId : selectedBlockId);
     },
@@ -392,14 +429,11 @@ function MessageEditorScreen({
         block_type: 'verse',
         // Tagged per-verse text ([1] … \n[2] …) so verse blocks render as
         // badge rows; plain text is the legacy fallback shape.
-        content: draft.verses.length > 0
-          ? formatVersesForStorage(draft.verses)
-          : draft.text,
+        content: draft.verses.length > 0 ? formatVersesForStorage(draft.verses) : draft.text,
         verse_ref: `${draft.bookName} ${draft.chapter}:${draft.verse} · ${draft.versionShortName}`,
         verse_note: draft.note,
         highlight_color: null,
       });
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       setBlocks(getMessageBlocks(messageId));
       setVersePickerOpen(false);
     },
@@ -414,10 +448,11 @@ function MessageEditorScreen({
       for (const row of after) {
         updateMessageBlock(row.id, { serial_no: row.serial_no - 1 });
       }
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       const next = blocks
         .filter((row) => row.id !== block.id)
-        .map((row) => (row.serial_no > block.serial_no ? { ...row, serial_no: row.serial_no - 1 } : row));
+        .map((row) =>
+          row.serial_no > block.serial_no ? { ...row, serial_no: row.serial_no - 1 } : row,
+        );
       setBlocks(next);
       setSelectedBlockId((current) => (current === block.id ? null : current));
     },
@@ -425,16 +460,13 @@ function MessageEditorScreen({
   );
 
   /** Ordered cycle: unhighlight → next color → … → unhighlight. */
-  const highlightPoint = useCallback(
-    (block: MessageBlockRow, colorHex: string) => {
-      const nextColor = block.highlight_color === colorHex ? null : colorHex;
-      updateMessageBlock(block.id, { highlight_color: nextColor });
-      setBlocks((previous) => previous.map((row) => (
-        row.id === block.id ? { ...row, highlight_color: nextColor } : row
-      )));
-    },
-    [],
-  );
+  const highlightPoint = useCallback((block: MessageBlockRow, colorHex: string) => {
+    const nextColor = block.highlight_color === colorHex ? null : colorHex;
+    updateMessageBlock(block.id, { highlight_color: nextColor });
+    setBlocks((previous) =>
+      previous.map((row) => (row.id === block.id ? { ...row, highlight_color: nextColor } : row)),
+    );
+  }, []);
 
   // Deleted elsewhere before this render — bounce back to the list.
   if (!initial) {
@@ -446,15 +478,11 @@ function MessageEditorScreen({
   }
 
   return (
-    <View
-      style={[
-        styles.screen,
-        { backgroundColor: theme.background },
-      ]}
-    >
+    <View style={[styles.screen, { backgroundColor: theme.background }]}>
       {/* Editor top bar with the global theme toggle on the right */}
       <AppHeader
-        title="Message Editor"
+        title="Notes"
+        right={<Text style={{ color: theme.textMuted, fontSize: 14 }}>Auto-save on</Text>}
         left={
           <Pressable
             onPress={() => {
@@ -462,54 +490,73 @@ function MessageEditorScreen({
               onClose();
             }}
             accessibilityRole="button"
-            accessibilityLabel="Back to messages list"
+            style={kit.tap}
+            accessibilityLabel="Back to notes"
           >
-            <Text style={styles.editorBackText}>{'‹ Messages'}</Text>
+            <Glyph name="back" color={theme.primary} />
           </Pressable>
         }
       />
 
-      <ScrollView contentContainerStyle={styles.editorContent}>
+      <ScrollView
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.editorContent}
+      >
         {/* Header fields: title / preacher / date with calendar selector */}
-        <AnimatedCard style={styles.headerCard}>
-          <Text style={styles.fieldLabel}>Title</Text>
+        <View style={styles.headerCard}>
           <TextInput
-            style={styles.fieldInput}
+            underlineColorAndroid="transparent"
+            accessibilityLabel="Sermon title"
+            style={[styles.fieldInput, { fontSize: 24, lineHeight: 32, letterSpacing: -0.5 }]}
             value={title}
-            onChangeText={setTitle}
+            selectTextOnFocus
+            onChangeText={(v) => {
+              setTitle(v);
+              updateMessage(messageId, { title: v.trim() || 'New note' });
+            }}
             onBlur={commitHeaderFields}
-            placeholder="Message title"
-            placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
+            placeholder="Note title"
+            placeholderTextColor={theme.textMuted}
           />
-          <Text style={styles.fieldLabel}>Preacher</Text>
-          <TextInput
-            style={styles.fieldInput}
-            value={preacher}
-            onChangeText={setPreacher}
-            onBlur={commitHeaderFields}
-            placeholder="Preacher name"
-            placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
-          />
-          <Text style={styles.fieldLabel}>Date</Text>
           <View style={styles.dateRow}>
             <TextInput
-              style={[styles.fieldInput, styles.dateInput, { color: theme.isDark ? '#F8FAFC' : '#0F172A' }]}
+              underlineColorAndroid="transparent"
+              accessibilityLabel="Preacher"
+              style={[styles.fieldInput, { flex: 1 }]}
+              value={preacher}
+              onChangeText={(v) => {
+                setPreacher(v);
+                updateMessage(messageId, { preacher: v.trim() || null });
+              }}
+              onBlur={commitHeaderFields}
+              placeholder="Preacher"
+              placeholderTextColor={theme.textMuted}
+            />
+
+            <TextInput
+              underlineColorAndroid="transparent"
+              accessibilityLabel="Note date"
+              style={[styles.fieldInput, { width: 108 }]}
               value={messageDate}
-              onChangeText={setMessageDate}
+              onChangeText={(v) => {
+                setMessageDate(v);
+                updateMessage(messageId, { message_date: v.trim() || null });
+              }}
               onBlur={commitHeaderFields}
               placeholder="YYYY-MM-DD"
-              placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
+              placeholderTextColor={theme.textMuted}
             />
             <ScalePressable
               style={styles.datePickerButton}
               onPress={() => setDateModalOpen(true)}
               accessibilityRole="button"
-              accessibilityLabel="Open calendar to change the message date"
+              accessibilityLabel="Open calendar to change the note date"
             >
               <CalendarSvg size={18} color={theme.primary} />
             </ScalePressable>
           </View>
-        </AnimatedCard>
+        </View>
 
         {/* Ordered blocks */}
         <View style={styles.blocksSection}>
@@ -523,11 +570,12 @@ function MessageEditorScreen({
               return (
                 <View key={block.id} style={styles.headingBlock}>
                   <TextInput
+                    underlineColorAndroid="transparent"
                     style={styles.headingInput}
                     value={block.content}
                     onChangeText={(text) => commitBlockContent(block, text)}
                     placeholder="Section heading (optional)"
-                    placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
+                    placeholderTextColor={theme.textMuted}
                     multiline
                   />
                   <Pressable
@@ -571,11 +619,17 @@ function MessageEditorScreen({
                       />
                     </ScalePressable>
                     <TextInput
-                      style={styles.pointInput}
+                      underlineColorAndroid="transparent"
+                      autoFocus={
+                        blocks.length === 1 &&
+                        block.content === '' &&
+                        (initial?.title === 'New note' || initial?.title === 'New Message')
+                      }
+                      style={[styles.pointInput, { minHeight: 96 }]}
                       value={block.content}
                       onChangeText={(text) => commitBlockContent(block, text)}
                       placeholder={`Point ${pointNumberOf(blocks, block)}`}
-                      placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
+                      placeholderTextColor={theme.textMuted}
                       multiline
                     />
                     <Pressable
@@ -604,9 +658,7 @@ function MessageEditorScreen({
                             accessibilityRole="button"
                             accessibilityLabel={`Highlight point ${pointNumberOf(blocks, block)} in ${color.englishName}`}
                           >
-                            <Text style={styles.pointPaletteCheck}>
-                              {active ? '✓' : ''}
-                            </Text>
+                            <Text style={styles.pointPaletteCheck}>{active ? '✓' : ''}</Text>
                           </ScalePressable>
                         );
                       })}
@@ -644,17 +696,15 @@ function MessageEditorScreen({
                   </Pressable>
                 </View>
                 <View style={styles.verseContentWrap}>
-                  <ParsedVerseRows
-                    text={block.content}
-                    rtl={isRtlVersionLabel(block.verse_ref ?? '')}
-                  />
+                  <ParsedVerseRows text={block.content} rtl={isRtlVersionLabel(block.verse_ref ?? '')} />
                 </View>
                 <TextInput
+                  underlineColorAndroid="transparent"
                   style={styles.verseNoteInput}
                   value={block.verse_note ?? ''}
                   onChangeText={(text) => commitBlockNote(block, text)}
                   placeholder="Note on this scripture..."
-                  placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
+                  placeholderTextColor={theme.textMuted}
                   multiline
                 />
               </View>
@@ -686,7 +736,7 @@ function MessageEditorScreen({
             accessibilityRole="button"
             accessibilityLabel="Add a Bible verse"
           >
-            <Text style={styles.addButtonText}>+ Add Bible Verse</Text>
+            <Text style={styles.addButtonText}>+ Verse</Text>
           </ScalePressable>
         </View>
       </ScrollView>
@@ -701,7 +751,7 @@ function MessageEditorScreen({
           setDateModalOpen(false);
         }}
         onClose={() => setDateModalOpen(false)}
-        title="Message Date"
+        title="Note date"
       />
 
       {/* Universal 4-step verse picker */}
@@ -720,7 +770,7 @@ function MessageEditorScreen({
 
 function makeStyles(theme: AppTheme) {
   return StyleSheet.create({
-    screen: { flex: 1 },
+    screen: { flex: 1, width: '100%', maxWidth: 880, alignSelf: 'center' },
     // ------------------------------------------------------------------
     // Screen 1: list
     // ------------------------------------------------------------------
@@ -752,12 +802,15 @@ function makeStyles(theme: AppTheme) {
     datedFilterLabel: { color: theme.text, fontSize: 13, fontWeight: '600', flexShrink: 1 },
     datedFilterClear: { color: theme.primary, fontSize: 13, fontWeight: '700', flexShrink: 0 },
     listContent: {
+      width: '100%',
+      maxWidth: 790,
+      alignSelf: 'center',
       paddingHorizontal: 16,
       paddingTop: 12,
       paddingBottom: 32,
     },
     newButtonWide: {
-      borderRadius: 12,
+      borderRadius: 24,
       backgroundColor: theme.primary,
       alignItems: 'center',
       paddingVertical: 12,
@@ -769,19 +822,20 @@ function makeStyles(theme: AppTheme) {
       fontWeight: '700',
     },
     emptyCard: {
-      marginTop: 32,
+      marginTop: 78,
       alignItems: 'center',
+      paddingHorizontal: 18,
+      paddingVertical: 18,
       gap: 10,
-      borderRadius: 12,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surface,
-      padding: 24,
+      maxWidth: 450,
+      alignSelf: 'center',
     },
     emptyTitle: {
+      fontWeight: '600',
+      letterSpacing: -0.6,
       color: theme.text,
-      fontSize: 17,
-      fontWeight: '700',
+      fontSize: 26,
+      textAlign: 'center',
     },
     emptyMessage: {
       color: theme.textMuted,
@@ -792,18 +846,11 @@ function makeStyles(theme: AppTheme) {
     messageCard: {
       flexDirection: 'row',
       alignItems: 'stretch',
-      marginBottom: 10,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.border,
       gap: 4,
     },
-    messageCardBody: {
-      flex: 1,
-      borderRadius: 12,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surface,
-      padding: 14,
-      gap: 8,
-    },
+    messageCardBody: { flex: 1, paddingVertical: 18, paddingHorizontal: 4, gap: 7 },
     messageCardPressed: { opacity: 0.8 },
     messageTitle: {
       color: theme.text,
@@ -852,35 +899,15 @@ function makeStyles(theme: AppTheme) {
       fontWeight: '600',
     },
     editorContent: {
+      width: '100%',
+      maxWidth: 790,
+      alignSelf: 'center',
       paddingHorizontal: 16,
       paddingTop: 12,
       paddingBottom: 48,
     },
-    headerCard: {
-      borderRadius: 12,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surface,
-      padding: 14,
-      gap: 6,
-    },
-    fieldLabel: {
-      color: theme.textMuted,
-      fontSize: 12,
-      fontWeight: '700',
-      marginTop: 6,
-    },
-    fieldInput: {
-      backgroundColor: theme.isDark ? '#1E293B' : '#F1F5F9',
-      borderColor: theme.isDark ? '#334155' : '#CBD5E1',
-      borderWidth: 1,
-      color: theme.isDark ? '#F8FAFC' : '#0F172A',
-      borderRadius: 8,
-      paddingHorizontal: 10,
-      paddingVertical: 8,
-      fontSize: 15,
-      lineHeight: 22,
-    },
+    headerCard: { paddingVertical: 6, borderBottomWidth: 1, borderColor: theme.border },
+    fieldInput: { minHeight: 44, color: theme.text, fontSize: 15, paddingHorizontal: 3 },
     dateRow: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -914,7 +941,7 @@ function makeStyles(theme: AppTheme) {
     },
     headingInput: {
       flex: 1,
-      color: theme.isDark ? '#F8FAFC' : '#0F172A',
+      color: theme.text,
       fontSize: 16,
       fontWeight: '700',
       paddingHorizontal: 0,
@@ -972,7 +999,7 @@ function makeStyles(theme: AppTheme) {
     },
     pointInput: {
       flex: 1,
-      color: theme.isDark ? '#F8FAFC' : '#0F172A',
+      color: theme.text,
       fontSize: 15,
       fontWeight: '600',
       lineHeight: 22,
@@ -1054,9 +1081,9 @@ function makeStyles(theme: AppTheme) {
     verseNoteInput: {
       borderRadius: 8,
       borderWidth: 1,
-      borderColor: theme.isDark ? '#334155' : '#CBD5E1',
-      backgroundColor: theme.isDark ? '#1E293B' : '#F1F5F9',
-      color: theme.isDark ? '#F8FAFC' : '#0F172A',
+      borderColor: theme.border,
+      backgroundColor: theme.surfaceMuted,
+      color: theme.text,
       paddingHorizontal: 10,
       paddingVertical: 8,
       fontSize: 14,

@@ -1,50 +1,28 @@
-/**
- * Tab 4: Daily walk — redesigned for simplicity and clean alignment.
- *
- * A two-row header feeds the day: Row 1 shows `Daily Walk • Today, Nov 3`
- * (weekday + month variants on other dates) with the dark/light toggle; Row 2
- * carries the `↺ Rewind` and `🗓 Calendar` pills plus a compact `Today` chip
- * when viewing another date. Under it sits the compact 7-day strip, feeding
- * four collapsible accordion cards (one open at a time, animated with
- * LayoutAnimation):
- *
- *   1. Rhema — Word from God           (sparkle icon + 5 pastel color dots)
- *   2. Daily Devotion — What I Understood (Bible/book icon)
- *   3. Prayer & Worship — Heart to God (worship hands icon)
- *   4. Prayer Points — Requests & Answers (checklist icon + Answered toggle)
- *
- * Every section holds serial-numbered points (1, 2, 3 …). Under each point
- * sits a `+ Attach Bible Verse` chip — a subtle `📖 + Add supporting Bible
- * verse to Point #N` prompt appears for every point still without one — and
- * an attached verse renders in an indented scripture box ("Book Chapter:Verse
- * (Version)" + text + note box) directly beneath its point.
- *
- * `↺ Rewind` opens a Highlights-style full-screen archive: a count badge, a
- * calendar date filter, live search over Rhema/devotion/prayer notes, and a
- * date-grouped SectionList whose cards carry `SerialBadge`, `✨ Rhema /
- * 📖 Devotion / 🙌 Worship / 🙏 Prayer` tags, highlight-tinted verse blocks
- * and an `Open Day ›` shortcut on every date header.
- *
- * Storage: `daily_entries` (serial points, with point-level verse columns)
- * + `daily_verses` (legacy section verse cards) + `prayer_points` (requests
- * with verse promise columns); legacy `daily_devotions` free-text is imported
- * once, then cleared.
- */
-
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Overlay from '@/components/Overlay';
+import Animated from 'react-native-reanimated';
+import { Chevron, Fold, MovingCell, GroupAction } from '@/components/Disclosure';
+import { Segments, useMotion, paneEntry } from '@/components/Motion';
+import { tones } from '@/constants/colors';
 import {
-  LayoutAnimation,
-  Modal,
-  Platform,
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  Keyboard,
+  ActivityIndicator,
   Pressable,
   ScrollView,
   SectionList,
-  StatusBar,
   StyleSheet,
   Text,
   TextInput,
   View,
-  useWindowDimensions,
+  Dimensions,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -61,6 +39,7 @@ import {
   getDailyVersesForDate,
   getPrayerPointsForDate,
   getSavedDailyWalkDates,
+  journalHistory,
   setPrayerPointAnswered,
   updateDailyDevotionFields,
   updateDailyEntry,
@@ -71,29 +50,32 @@ import {
   type DailyVerseRow,
   type PrayerPointRow,
 } from '@/db/database';
-import AnimatedCard from '@/components/AnimatedCard';
-import SelahAppIconSvg from '@/components/SelahAppIconSvg';
+import AppHeader from '@/components/AppHeader';
+import { Glyph, kit, Action } from '@/components/FieldKit';
+
 import PremiumCalendarModal, {
   dateToIso,
   isoToDate,
   todayIsoDate,
 } from '@/components/PremiumCalendarModal';
 import VersePickerModal, { type VersePickResult } from '@/components/VersePickerModal';
-import { VerseRows, ParsedVerseRows, formatVersesForStorage, parseVerseRows } from '@/components/VerseRows';
+import {
+  VerseRows,
+  ParsedVerseRows,
+  formatVersesForStorage,
+  parseVerseRows,
+} from '@/components/VerseRows';
 import { isRtlVersionLabel } from '@/constants/books';
 import SerialBadge from '@/components/SerialBadge';
 import { ScalePressable } from '@/components/ScalePressable';
 import {
   BibleBookSvg,
-  CalendarSvg,
   ChecklistSvg,
   ChevronLeftSvg,
   ChevronRightSvg,
   PlusVerseSvg,
   PrayerHandsSvg,
-  RewindSvg,
   SparkleRhemaSvg,
-  SunMoonSvg,
 } from '@/components/SvgIcons';
 
 // ---------------------------------------------------------------------------
@@ -117,14 +99,8 @@ function startOfWeek(iso: string): string {
 const WEEKDAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 /** Short weekday abbreviations for the selected-date badge (`Wed, Nov 4`). */
 const WEEKDAY_ABBRS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-/** Full weekday names for Rewind date headers, e.g. `Tuesday, Nov 3, 2026`. */
-const WEEKDAY_FULL_NAMES = [
-  'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday',
-];
 /** Month abbreviations for header titles and Rewind date headers. */
-const MONTH_ABBRS = [
-  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-];
+const MONTH_ABBRS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** Days of the week containing `weekStartIso` (Monday-first, 7 entries). */
 function weekDates(weekStartIso: string): string[] {
@@ -155,11 +131,6 @@ type VerseTarget =
   /** Thanksgiving verse attached while marking a prayer answered. */
   | { kind: 'answered-verse'; pointId: number };
 
-/** Animate the next layout change (expand/collapse, add/remove rows). */
-function animateLayout(): void {
-  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-}
-
 /** Display label persisted in `verse_version_id` for every picker result. */
 function versionLabelFor(result: VersePickResult): string {
   return `${result.languageName || '—'} • ${result.versionShortName}`;
@@ -174,7 +145,7 @@ function verseTextForStorage(result: VersePickResult): string {
   return result.verses.length > 0 ? formatVersesForStorage(result.verses) : result.text;
 }
 
-/** One archive row inside a Rewind Past Days date group. */
+/** One archive row inside a History date group. */
 type RewindItem = {
   kind: 'entry' | 'verse' | 'prayer';
   id: number;
@@ -211,7 +182,7 @@ const REWIND_TAGS: Record<DailyEntrySection | 'prayer', string> = {
   rhema: 'Rhema',
   devotion: 'Devotion',
   worship: 'Worship',
-  prayer: 'Prayer Point',
+  prayer: 'Prayer',
 };
 
 // ---------------------------------------------------------------------------
@@ -219,26 +190,37 @@ const REWIND_TAGS: Record<DailyEntrySection | 'prayer', string> = {
 // ---------------------------------------------------------------------------
 
 export default function DailyWalkScreen() {
-  const { theme, colors, themeMode, toggleTheme } = useAppTheme();
+  const motion = useMotion();
+  const { theme, colors } = useAppTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const insets = useSafeAreaInsets();
-  const topModalInset = Math.max(
-    insets.top,
-    Platform.OS === 'android' ? (StatusBar.currentHeight ?? 36) : 0,
-    36,
-  );
+  // A keyboard resize must never move the active text field by a whole week.
+  const [showWeek, setShowWeek] = useState(() => Dimensions.get('screen').height >= 610);
 
-  const { width: screenWidth } = useWindowDimensions();
-  const H_PAD = 14;
-  const innerWidth = screenWidth - H_PAD * 2;
-  const dayGap = 6;
-  const dayCardW = Math.floor((innerWidth - dayGap * 6) / 7);
-
+  const H_PAD = 18;
+  const editorScroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const answerActions = useRef<React.ComponentRef<typeof View>>(null);
+  const scrollY = useRef(0);
+  const showAnswerActions = () => {
+    answerActions.current?.measureInWindow((_, y, __, height) => {
+      editorScroll.current?.measureInWindow((_, top, __, viewport) => {
+        const overflow = y + height + 12 - top - viewport;
+        if (overflow > 0)
+          editorScroll.current?.scrollTo({ y: scrollY.current + overflow, animated: motion });
+      });
+    });
+  };
   const today = todayIsoDate();
   const [selectedDate, setSelectedDate] = useState<string>(() => todayIsoDate());
   const weekStart = useMemo(() => startOfWeek(selectedDate), [selectedDate]);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [rewindOpen, setRewindOpen] = useState(false);
+  const [history, setHistory] = useState<Awaited<ReturnType<typeof journalHistory>> | null>(null);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const closeHistory = useCallback(() => {
+    setRewindOpen(false);
+    setHistory(null);
+  }, []);
   const [savedDates, setSavedDates] = useState<string[]>([]);
   /** Rewind archive live-search + optional single-date filter. */
   const [rewindSearch, setRewindSearch] = useState('');
@@ -247,12 +229,23 @@ export default function DailyWalkScreen() {
   const [collapsedRewindDates, setCollapsedRewindDates] = useState<Record<string, boolean>>({});
 
   /** Which accordion card is expanded (single-open at a time). */
-  const [openCard, setOpenCard] = useState<CardKey | null>('rhema');
+  const [openCard, setOpenCard] = useState<CardKey>('rhema');
+  const [interacted, setInteracted] = useState(false);
 
-  const [entries, setEntries] = useState<DailyEntryRow[]>([]);
+  const [editingEntry, setEditingEntry] = useState<number | null>(null);
+  const [editingPrayer, setEditingPrayer] = useState<number | null>(null);
+  const [storedEntries, setEntries] = useState<DailyEntryRow[]>([]);
   const [verseRows, setVerseRows] = useState<DailyVerseRow[]>([]);
-  const [points, setPoints] = useState<PrayerPointRow[]>([]);
-  const [hydrated, setHydrated] = useState(false);
+  const [storedPoints, setPoints] = useState<PrayerPointRow[]>([]);
+  const entries = useMemo(
+    () => storedEntries.filter((r) => r.id !== editingEntry),
+    [editingEntry, storedEntries],
+  );
+  const points = useMemo(
+    () => storedPoints.filter((r) => r.id !== editingPrayer),
+    [editingPrayer, storedPoints],
+  );
+  const dayRef = useRef(selectedDate);
 
   /** Verse pending attachment to the next prayer request the user adds. */
   const [pendingPrayerVerse, setPendingPrayerVerse] = useState<VersePickResult | null>(null);
@@ -278,7 +271,7 @@ export default function DailyWalkScreen() {
   const [verseTarget, setVerseTarget] = useState<VerseTarget | null>(null);
 
   // --- Rhema composer draft ("What God Spoke to Me") -------------------------
-  // The composer ALWAYS shows both controls: "1. Select Word of God" (+ the
+  // The composer ALWAYS shows both controls: "Choose scripture" (+ the
   // attached ScriptureBox once a verse is picked) and "2. What God Spoke to Me
   // Through This Word" with the five highlight dots. Everything auto-saves:
   // typing (350ms debounce), colour taps, verse picks and notes write
@@ -290,27 +283,13 @@ export default function DailyWalkScreen() {
   /** Verse currently attached to the composer's draft ScriptureBox. */
   const [rhemaDraftVerse, setRhemaDraftVerse] = useState<VersePickResult | null>(null);
   /** True for ~1.8s after every successful auto-save ("✓ Auto-saved" chip). */
-  const [rhemaShowAutoSaved, setRhemaShowAutoSaved] = useState(false);
+
   // Refs mirror the draft so debounce timers, insert callbacks and the flush
   // path always write the LATEST values regardless of stale closures.
   const activeRhemaDraftIdRef = useRef<number | null>(null);
   const rhemaDraftTextRef = useRef('');
   const rhemaDraftColorRef = useRef<string | null>(null);
   const rhemaSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const rhemaFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // --- Rhema draft auto-save helpers -----------------------------------------
-
-  /** Show the subtle "✓ Auto-saved" chip next to the dots for ~1.8s. */
-  const flashRhemaSaved = useCallback(() => {
-    if (rhemaFlashTimerRef.current) clearTimeout(rhemaFlashTimerRef.current);
-    setRhemaShowAutoSaved(true);
-    rhemaFlashTimerRef.current = setTimeout(() => {
-      rhemaFlashTimerRef.current = null;
-      setRhemaShowAutoSaved(false);
-    }, 1800);
-  }, []);
-
   /** Commit a pending debounced reflection so timer edits are never lost. */
   const flushRhemaDraft = useCallback(() => {
     if (rhemaSaveTimerRef.current) {
@@ -318,10 +297,9 @@ export default function DailyWalkScreen() {
       rhemaSaveTimerRef.current = null;
       if (activeRhemaDraftIdRef.current !== null) {
         updateDailyEntry(activeRhemaDraftIdRef.current, { content: rhemaDraftTextRef.current });
-        flashRhemaSaved();
       }
     }
-  }, [flashRhemaSaved]);
+  }, []);
 
   /**
    * Hand the composer to a fresh draft: stop the debounce, drop the verse,
@@ -333,10 +311,6 @@ export default function DailyWalkScreen() {
       clearTimeout(rhemaSaveTimerRef.current);
       rhemaSaveTimerRef.current = null;
     }
-    if (rhemaFlashTimerRef.current) {
-      clearTimeout(rhemaFlashTimerRef.current);
-      rhemaFlashTimerRef.current = null;
-    }
     activeRhemaDraftIdRef.current = null;
     setActiveRhemaDraftId(null);
     rhemaDraftTextRef.current = '';
@@ -344,13 +318,11 @@ export default function DailyWalkScreen() {
     rhemaDraftColorRef.current = null;
     setRhemaDraftColor(null);
     setRhemaDraftVerse(null);
-    setRhemaShowAutoSaved(false);
   }, []);
 
   /** Finalize the composer's entry ("+ New Rhema") and start a fresh draft. */
   const handleStartNewRhema = useCallback(() => {
     flushRhemaDraft();
-    animateLayout();
     resetRhemaDraft();
     setEntries(getDailyEntriesForDate(selectedDate));
   }, [flushRhemaDraft, resetRhemaDraft, selectedDate, setEntries]);
@@ -396,12 +368,27 @@ export default function DailyWalkScreen() {
     return rows;
   }, []);
 
+  // A composer owns a single row until New, a date change, or History.
+  const draftIds = useRef<Partial<Record<DailyEntrySection, number>>>({});
+  const prayerId = useRef<number | null>(null);
+  const finishDrafts = useCallback(() => {
+    draftIds.current = {};
+    setEditingEntry(null);
+    prayerId.current = null;
+    setEditingPrayer(null);
+    setNewSectionText({ devotion: '', worship: '', rhema: '' });
+    setNewSectionColor({ devotion: null, worship: null, rhema: null });
+    setNewRequest('');
+    setPendingPrayerVerse(null);
+    setPrayerDraftColor(null);
+  }, []);
   const loadDay = useCallback(
     (dateIso: string) => {
       // The Rhema composer draft belongs to the day being left: commit its
       // pending reflection, then hand the composer to the new day.
       flushRhemaDraft();
       resetRhemaDraft();
+      finishDrafts();
       setEntries(importLegacyDraft(dateIso));
       setVerseRows(getDailyVersesForDate(dateIso));
       setPoints(getPrayerPointsForDate(dateIso));
@@ -410,6 +397,7 @@ export default function DailyWalkScreen() {
     [
       flushRhemaDraft,
       importLegacyDraft,
+      finishDrafts,
       resetRhemaDraft,
       setEntries,
       setPoints,
@@ -428,12 +416,14 @@ export default function DailyWalkScreen() {
   const changeDate = useCallback(
     (dateIso: string) => {
       if (dateIso > todayIsoDate()) return;
+      dayRef.current = dateIso;
+      setAnsweredPoint(null);
       setSelectedDate(dateIso);
       loadDay(dateIso);
       setCalendarOpen(false);
-      setRewindOpen(false);
+      closeHistory();
     },
-    [loadDay, setCalendarOpen, setSelectedDate, setRewindOpen],
+    [loadDay, setCalendarOpen, setSelectedDate, closeHistory],
   );
 
   /**
@@ -444,29 +434,25 @@ export default function DailyWalkScreen() {
    * SAME Rhema entry.
    */
   const upsertRhemaDraft = useCallback(
-    (
-      fields: {
-        content?: string;
-        highlight_color?: string | null;
-        verse_ref?: string | null;
-        verse_text?: string | null;
-        verse_note?: string | null;
-        verse_version_id?: string | null;
-      },
-    ): number => {
+    (fields: {
+      content?: string;
+      highlight_color?: string | null;
+      verse_ref?: string | null;
+      verse_text?: string | null;
+      verse_note?: string | null;
+      verse_version_id?: string | null;
+    }): number => {
       const draftId = activeRhemaDraftIdRef.current;
       if (draftId !== null) {
         updateDailyEntry(draftId, fields);
-        flashRhemaSaved();
         return draftId;
       }
       const newId = addDailyEntry({
         entry_date: selectedDate,
         section: 'rhema',
         content: fields.content ?? rhemaDraftTextRef.current,
-        highlight_color: 'highlight_color' in fields
-          ? fields.highlight_color ?? null
-          : rhemaDraftColorRef.current,
+        highlight_color:
+          'highlight_color' in fields ? (fields.highlight_color ?? null) : rhemaDraftColorRef.current,
         verse_ref: fields.verse_ref ?? null,
         verse_text: fields.verse_text ?? null,
         verse_note: fields.verse_note ?? null,
@@ -474,11 +460,11 @@ export default function DailyWalkScreen() {
       });
       activeRhemaDraftIdRef.current = newId;
       setActiveRhemaDraftId(newId);
+      setSavedDates((prev) => (prev.includes(selectedDate) ? prev : [selectedDate, ...prev]));
       setEntries(getDailyEntriesForDate(selectedDate));
-      flashRhemaSaved();
       return newId;
     },
-    [flashRhemaSaved, selectedDate, setEntries],
+    [selectedDate, setEntries],
   );
 
   /** 350ms-debounced auto-save of the draft reflection while typing. */
@@ -486,13 +472,28 @@ export default function DailyWalkScreen() {
     (text: string) => {
       setRhemaDraftText(text);
       rhemaDraftTextRef.current = text;
+      if (!text.trim() && !rhemaDraftVerse) {
+        if (activeRhemaDraftIdRef.current !== null) {
+          deleteDailyEntry(activeRhemaDraftIdRef.current, selectedDate, 'rhema');
+          resetRhemaDraft();
+          setEntries(getDailyEntriesForDate(selectedDate));
+          refreshSavedDates();
+        }
+        return;
+      }
+      // Give the first keystroke a row immediately so a fast change of day
+      // or an unmount can flush the draft to the correct date.
+      if (activeRhemaDraftIdRef.current === null && text.trim()) {
+        upsertRhemaDraft({ content: text });
+        return;
+      }
       if (rhemaSaveTimerRef.current) clearTimeout(rhemaSaveTimerRef.current);
       rhemaSaveTimerRef.current = setTimeout(() => {
         rhemaSaveTimerRef.current = null;
         upsertRhemaDraft({ content: text });
       }, 350);
     },
-    [upsertRhemaDraft],
+    [upsertRhemaDraft, resetRhemaDraft, selectedDate, rhemaDraftVerse, refreshSavedDates],
   );
 
   /** Tap a highlight dot: toggle the colour on the composer's draft row. */
@@ -530,9 +531,8 @@ export default function DailyWalkScreen() {
         verse_note: null,
         verse_version_id: null,
       });
-      flashRhemaSaved();
     }
-  }, [flashRhemaSaved]);
+  }, []);
 
   // Screen teardown: commit a pending debounced reflection so closing the
   // tab mid-keystroke never loses text.
@@ -545,91 +545,88 @@ export default function DailyWalkScreen() {
           updateDailyEntry(activeRhemaDraftIdRef.current, { content: rhemaDraftTextRef.current });
         }
       }
-      if (rhemaFlashTimerRef.current) {
-        clearTimeout(rhemaFlashTimerRef.current);
-        rhemaFlashTimerRef.current = null;
-      }
     };
   }, []);
 
-  // First paint: hydrate rows for today (deferred so the effect body never
-  // synchronously cascades into another render).
-  useEffect(() => {
-    if (hydrated) return;
-    const timer = setTimeout(() => {
-      setHydrated(true);
-      loadDay(todayIsoDate());
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [hydrated, loadDay]);
-
-  // Re-read rows every time the tab regains focus (deferred via timer; the
-  // callback body never cascades synchronously). Memoized on primitive deps.
+  // One read per focus. A direct date change already calls loadDay.
   useFocusEffect(
     useCallback(() => {
-      const timer = setTimeout(() => {
+      const day = dayRef.current;
+      const frame = requestAnimationFrame(() => {
+        if (dayRef.current !== day) return;
+        setEntries(importLegacyDraft(day));
+        setVerseRows(getDailyVersesForDate(day));
+        setPoints(getPrayerPointsForDate(day));
         refreshSavedDates();
-        setEntries(getDailyEntriesForDate(selectedDate));
-        setVerseRows(getDailyVersesForDate(selectedDate));
-        setPoints(getPrayerPointsForDate(selectedDate));
-      }, 0);
-      return () => clearTimeout(timer);
-    }, [refreshSavedDates, selectedDate, setEntries, setPoints, setVerseRows]),
-  );
-
-  // --- Accordion -------------------------------------------------------------
-
-  /** Expand one card and collapse the others. */
-  const toggleCard = useCallback(
-    (key: CardKey) => {
-      setOpenCard((current) => (current === key ? null : key));
-    },
-    [setOpenCard],
+      });
+      return () => {
+        cancelAnimationFrame(frame);
+        flushRhemaDraft();
+      };
+    }, [importLegacyDraft, refreshSavedDates, flushRhemaDraft]),
   );
 
   // --- Serial section points (Rhema / Devotion / Worship) --------------------
 
-  const addSectionEntry = useCallback(
-    (section: DailyEntrySection) => {
-      const text = newSectionText[section].trim();
-      if (!text) return;
-      addDailyEntry({
+  const saveSection = (section: DailyEntrySection, text: string) => {
+    setNewSectionText((prev) => ({ ...prev, [section]: text }));
+    const id = draftIds.current[section];
+    if (!text.trim()) {
+      if (id != null) {
+        deleteDailyEntry(id, selectedDate, section);
+        delete draftIds.current[section];
+        setEditingEntry(null);
+        setEntries(getDailyEntriesForDate(selectedDate));
+        refreshSavedDates();
+      }
+    } else if (id != null) updateDailyEntry(id, { content: text });
+    else {
+      draftIds.current[section] = addDailyEntry({
         entry_date: selectedDate,
         section,
         content: text,
-        highlight_color: newSectionColor[section] ?? null,
+        highlight_color: newSectionColor[section],
       });
-      setNewSectionText((previous) => ({ ...previous, [section]: '' }));
-      setNewSectionColor((previous) => ({ ...previous, [section]: null }));
-      setEntries(getDailyEntriesForDate(selectedDate));
-    },
-    [newSectionText, newSectionColor, selectedDate, setEntries, setNewSectionText, setNewSectionColor],
-  );
+      setEditingEntry(draftIds.current[section] ?? null);
+      refreshSavedDates();
+    }
+  };
+  const addSectionEntry = (section: DailyEntrySection) => {
+    if (draftIds.current[section] == null) return;
+    delete draftIds.current[section];
+    setEditingEntry(null);
+    setNewSectionText((prev) => ({ ...prev, [section]: '' }));
+    setNewSectionColor((prev) => ({ ...prev, [section]: null }));
+    setEntries(getDailyEntriesForDate(selectedDate));
+  };
 
   /** Toggle a highlight dot on a section composer (5-color palette). */
   const toggleComposerColor = useCallback(
     (section: DailyEntrySection, hex: string) => {
+      const id = draftIds.current[section];
+      if (id != null)
+        updateDailyEntry(id, { highlight_color: newSectionColor[section] === hex ? null : hex });
       setNewSectionColor((previous) => ({
         ...previous,
         [section]: previous[section] === hex ? null : hex,
       }));
     },
-    [setNewSectionColor],
+    [newSectionColor],
   );
 
   /** Toggle the highlight dot staged for the next prayer request. */
   const togglePrayerDraftColor = useCallback(
     (colorId: string) => {
+      if (prayerId.current != null)
+        updatePrayerPoint(prayerId.current, { color: prayerDraftColor === colorId ? null : colorId });
       setPrayerDraftColor((current) => (current === colorId ? null : colorId));
     },
-    [setPrayerDraftColor],
+    [prayerDraftColor],
   );
 
   const changeEntryContent = useCallback(
     (entry: DailyEntryRow, content: string) => {
-      setEntries((previous) => previous.map((row) => (
-        row.id === entry.id ? { ...row, content } : row
-      )));
+      setEntries((previous) => previous.map((row) => (row.id === entry.id ? { ...row, content } : row)));
       updateDailyEntry(entry.id, { content });
     },
     [setEntries],
@@ -638,9 +635,9 @@ export default function DailyWalkScreen() {
   const toggleEntryColor = useCallback(
     (entry: DailyEntryRow, hex: string) => {
       const next = entry.highlight_color === hex ? null : hex;
-      setEntries((previous) => previous.map((row) => (
-        row.id === entry.id ? { ...row, highlight_color: next } : row
-      )));
+      setEntries((previous) =>
+        previous.map((row) => (row.id === entry.id ? { ...row, highlight_color: next } : row)),
+      );
       updateDailyEntry(entry.id, { highlight_color: next });
     },
     [setEntries],
@@ -682,7 +679,6 @@ export default function DailyWalkScreen() {
         const draftId = activeRhemaDraftIdRef.current;
         if (draftId !== null) {
           updateDailyEntry(draftId, fields);
-          flashRhemaSaved();
         } else {
           const newId = addDailyEntry({
             entry_date: selectedDate,
@@ -696,11 +692,23 @@ export default function DailyWalkScreen() {
           });
           activeRhemaDraftIdRef.current = newId;
           setActiveRhemaDraftId(newId);
-          flashRhemaSaved();
+          setSavedDates((prev) => (prev.includes(selectedDate) ? prev : [selectedDate, ...prev]));
         }
         setEntries(getDailyEntriesForDate(selectedDate));
       } else if (verseTarget.kind === 'new-prayer') {
         setPendingPrayerVerse(result);
+        if (prayerId.current != null) updatePrayerPoint(prayerId.current, fields);
+        else {
+          prayerId.current = addPrayerPoint({
+            entry_date: selectedDate,
+            request_text: newRequest,
+            answered_date: null,
+            color: prayerDraftColor,
+            ...fields,
+          });
+          setEditingPrayer(prayerId.current);
+          refreshSavedDates();
+        }
       } else if (verseTarget.kind === 'answered-verse') {
         // Attach the thanksgiving verse AND stamp the prayer as answered.
         updatePrayerPoint(verseTarget.pointId, fields);
@@ -709,12 +717,21 @@ export default function DailyWalkScreen() {
       }
       setVerseTarget(null);
     },
-    [flashRhemaSaved, selectedDate, setEntries, setPoints, setPendingPrayerVerse, setVerseTarget, verseTarget],
+    [
+      newRequest,
+      prayerDraftColor,
+      refreshSavedDates,
+      selectedDate,
+      setEntries,
+      setPoints,
+      setPendingPrayerVerse,
+      setVerseTarget,
+      verseTarget,
+    ],
   );
 
   const detachEntryVerse = useCallback(
     (entry: DailyEntryRow) => {
-      animateLayout();
       updateDailyEntry(entry.id, {
         verse_ref: null,
         verse_text: null,
@@ -728,9 +745,9 @@ export default function DailyWalkScreen() {
 
   const changeEntryVerseNote = useCallback(
     (entry: DailyEntryRow, note: string) => {
-      setEntries((previous) => previous.map((row) => (
-        row.id === entry.id ? { ...row, verse_note: note } : row
-      )));
+      setEntries((previous) =>
+        previous.map((row) => (row.id === entry.id ? { ...row, verse_note: note } : row)),
+      );
       updateDailyEntry(entry.id, { verse_note: note });
     },
     [setEntries],
@@ -738,16 +755,16 @@ export default function DailyWalkScreen() {
 
   // --- Legacy section-level verse cards (daily_verses rows) ------------------
 
-  const changeVerseNote = useCallback((verse: DailyVerseRow, note: string) => {
-    setVerseRows((previous) => previous.map((row) => (
-      row.id === verse.id ? { ...row, note } : row
-    )));
-    updateDailyVerseNote(verse.id, note);
-  }, [setVerseRows]);
+  const changeVerseNote = useCallback(
+    (verse: DailyVerseRow, note: string) => {
+      setVerseRows((previous) => previous.map((row) => (row.id === verse.id ? { ...row, note } : row)));
+      updateDailyVerseNote(verse.id, note);
+    },
+    [setVerseRows],
+  );
 
   const removeVerseRow = useCallback(
     (verse: DailyVerseRow) => {
-      animateLayout();
       deleteDailyVerse(verse.id);
       setVerseRows(getDailyVersesForDate(selectedDate));
     },
@@ -756,39 +773,56 @@ export default function DailyWalkScreen() {
 
   // --- Prayer points -----------------------------------------------------------
 
-  const filteredPoints = prayerFilter === 'answered'
-    ? points.filter((point) => point.is_answered === 1)
-    : points;
+  const filteredPoints =
+    prayerFilter === 'answered' ? points.filter((point) => point.is_answered === 1) : points;
 
   const answeredCount = points.filter((point) => point.is_answered === 1).length;
 
-  const handleAddPoint = useCallback(() => {
-    const trimmed = newRequest.trim();
-    if (!trimmed) return;
-    animateLayout();
-    addPrayerPoint({
-      entry_date: selectedDate,
-      request_text: trimmed,
-      answered_date: null,
-      ...(prayerDraftColor ? { color: prayerDraftColor } : {}),
-      ...(pendingPrayerVerse ? {
-        verse_ref: `${pendingPrayerVerse.bookName} ${pendingPrayerVerse.chapter}:${pendingPrayerVerse.verse}`,
-        verse_text: verseTextForStorage(pendingPrayerVerse),
-        verse_note: pendingPrayerVerse.note || null,
-        verse_version_id: versionLabelFor(pendingPrayerVerse),
-      } : {}),
-    });
+  function savePrayer(text: string, verse = pendingPrayerVerse) {
+    setNewRequest(text);
+    const id = prayerId.current;
+    if (!text.trim() && !verse) {
+      if (id != null) {
+        deletePrayerPoint(id);
+        prayerId.current = null;
+        setEditingPrayer(null);
+        setPoints(getPrayerPointsForDate(selectedDate));
+        refreshSavedDates();
+      }
+    } else if (id != null)
+      updatePrayerPoint(id, {
+        request_text: text,
+        ...(!verse
+          ? { verse_ref: null, verse_note: null, verse_version_id: null, verse_text: null }
+          : {}),
+      });
+    else {
+      prayerId.current = addPrayerPoint({
+        entry_date: selectedDate,
+        request_text: text,
+        answered_date: null,
+        color: prayerDraftColor,
+      });
+      setEditingPrayer(prayerId.current);
+      refreshSavedDates();
+    }
+  }
+  const handleAddPoint = () => {
+    if (prayerId.current == null) return;
+    prayerId.current = null;
+    setEditingPrayer(null);
     setNewRequest('');
     setPendingPrayerVerse(null);
     setPrayerDraftColor(null);
     setPoints(getPrayerPointsForDate(selectedDate));
-  }, [newRequest, pendingPrayerVerse, prayerDraftColor, selectedDate, setNewRequest, setPendingPrayerVerse, setPrayerDraftColor, setPoints]);
+  };
 
   const handleTogglePoint = useCallback(
     (point: PrayerPointRow) => {
       // Toggling ON asks about a thanksgiving verse first; OFF clears the stamp.
       if (point.is_answered !== 1) {
-        setAnsweredPoint(point);
+        Keyboard.dismiss();
+        setAnsweredPoint((prev) => (prev?.id === point.id ? null : point));
         return;
       }
       setPrayerPointAnswered(point.id, false);
@@ -815,7 +849,6 @@ export default function DailyWalkScreen() {
 
   const handleDeletePoint = useCallback(
     (point: PrayerPointRow) => {
-      animateLayout();
       deletePrayerPoint(point.id);
       setPoints(getPrayerPointsForDate(selectedDate));
     },
@@ -824,7 +857,6 @@ export default function DailyWalkScreen() {
 
   const detachPointVerse = useCallback(
     (point: PrayerPointRow) => {
-      animateLayout();
       updatePrayerPoint(point.id, {
         verse_ref: null,
         verse_text: null,
@@ -838,9 +870,9 @@ export default function DailyWalkScreen() {
 
   const changePointVerseNote = useCallback(
     (point: PrayerPointRow, note: string) => {
-      setPoints((previous) => previous.map((row) => (
-        row.id === point.id ? { ...row, verse_note: note } : row
-      )));
+      setPoints((previous) =>
+        previous.map((row) => (row.id === point.id ? { ...row, verse_note: note } : row)),
+      );
       updatePrayerPoint(point.id, { verse_note: note });
     },
     [setPoints],
@@ -848,9 +880,9 @@ export default function DailyWalkScreen() {
 
   const changePointText = useCallback(
     (point: PrayerPointRow, requestText: string) => {
-      setPoints((previous) => previous.map((row) => (
-        row.id === point.id ? { ...row, request_text: requestText } : row
-      )));
+      setPoints((previous) =>
+        previous.map((row) => (row.id === point.id ? { ...row, request_text: requestText } : row)),
+      );
       updatePrayerPoint(point.id, { request_text: requestText });
     },
     [setPoints],
@@ -860,9 +892,9 @@ export default function DailyWalkScreen() {
   const changePointColor = useCallback(
     (point: PrayerPointRow, colorId: string) => {
       const next = point.color === colorId ? null : colorId;
-      setPoints((previous) => previous.map((row) => (
-        row.id === point.id ? { ...row, color: next } : row
-      )));
+      setPoints((previous) =>
+        previous.map((row) => (row.id === point.id ? { ...row, color: next } : row)),
+      );
       updatePrayerPoint(point.id, { color: next });
     },
     [setPoints],
@@ -878,27 +910,45 @@ export default function DailyWalkScreen() {
     verseRows.filter((row) => row.section === section);
 
   const placeholders: Record<DailyEntrySection, string> = {
-    rhema: 'Write the promise or word God placed on your heart today...',
-    devotion: "What stood out in today's reading, and how will you apply it?",
-    worship: 'Write your personal prayer, thanksgiving, or worship note...',
+    rhema: 'What stood out?',
+    devotion: 'How will you live this out?',
+    worship: 'What are you thankful for?',
   };
 
-  // --- Rewind Past Days archive + two-row header title -----------------------
+  // --- History archive + two-row header title -----------------------
 
   /**
-   * Date-grouped archive backing Rewind Past Days: every saved day holds its
+   * Date-grouped archive backing History: every saved day holds its
    * serial points, legacy verse cards and prayer points, filtered by the live
    * search (content/verse_ref) and the optional calendar date filter.
    */
+  useEffect(() => {
+    if (!rewindOpen) return;
+    let current = true;
+    void journalHistory()
+      .then((result) => {
+        if (current) startTransition(() => setHistory(result));
+      })
+      .catch(() => {
+        if (current) setHistoryFailed(true);
+      });
+    return () => {
+      current = false;
+    };
+  }, [rewindOpen]);
+  const searchTerm = useDeferredValue(rewindSearch.trim().toLowerCase());
   const rewindSections = useMemo<RewindSection[]>(() => {
-    const query = rewindSearch.trim().toLowerCase();
+    const query = searchTerm;
     const sections: RewindSection[] = [];
-    const dates = savedDates
+    if (!history || !rewindOpen) return [];
+    const dates = [
+      ...new Set([...history.entries.keys(), ...history.verses.keys(), ...history.points.keys()]),
+    ]
       .filter((date) => !rewindDateFilter || date === rewindDateFilter)
       .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
     for (const date of dates) {
       const items: RewindItem[] = [];
-      for (const entry of getDailyEntriesForDate(date)) {
+      for (const entry of history.entries.get(date) ?? []) {
         items.push({
           kind: 'entry',
           id: entry.id,
@@ -915,7 +965,7 @@ export default function DailyWalkScreen() {
           requestedDate: entry.entry_date,
         });
       }
-      for (const verse of getDailyVersesForDate(date)) {
+      for (const verse of history.verses.get(date) ?? []) {
         items.push({
           kind: 'verse',
           id: verse.id,
@@ -932,7 +982,7 @@ export default function DailyWalkScreen() {
           requestedDate: verse.entry_date,
         });
       }
-      for (const point of getPrayerPointsForDate(date)) {
+      for (const point of history.points.get(date) ?? []) {
         items.push({
           kind: 'prayer',
           id: point.id,
@@ -955,27 +1005,78 @@ export default function DailyWalkScreen() {
         ? items.filter(
             (item) =>
               item.text.toLowerCase().includes(query) ||
-              (item.verseRef ?? '').toLowerCase().includes(query),
+              [item.verseRef, item.verseNote, item.verseText, item.tag].some((value) =>
+                value?.toLowerCase().includes(query),
+              ),
           )
         : items;
       if (matches.length === 0) continue;
-      const dateObj = isoToDate(date);
       sections.push({
         date,
         dateIso: date,
-        dateLabel: `${WEEKDAY_FULL_NAMES[dateObj.getDay()]}, ${MONTH_ABBRS[dateObj.getMonth()]} ${dateObj.getDate()}, ${dateObj.getFullYear()}`,
+        dateLabel: formatShortDate(date),
         totalCount: matches.length,
         data: matches,
       });
     }
     return sections;
-  }, [savedDates, rewindDateFilter, rewindSearch]);
+  }, [rewindOpen, rewindDateFilter, searchTerm, history]);
   const rewindDateGroups = rewindSections;
+  const monthActivity = useMemo(() => {
+    const date = isoToDate(selectedDate);
+    const prefix = selectedDate.slice(0, 8);
+    const days = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+    const logged = new Set(savedDates.filter((d) => d.startsWith(prefix)));
+    const month = date.toLocaleDateString(undefined, {
+      month: 'long',
+      year: date.getFullYear() !== isoToDate(today).getFullYear() ? 'numeric' : undefined,
+    });
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${month}, ${logged.size} journal days. Open calendar`}
+        onPress={() => setCalendarOpen(true)}
+        style={{ paddingVertical: 14, gap: 12 }}
+      >
+        <View style={kit.row}>
+          <Text style={{ fontSize: 17, fontWeight: '600', color: theme.text, flex: 1 }}>{month}</Text>
+          <Text style={{ fontSize: 14, color: theme.textMuted }}>
+            {logged.size} {logged.size === 1 ? 'day' : 'days'} journaled
+          </Text>
+          <Glyph name="next" color={theme.textMuted} size={15} />
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, height: 28 }}>
+          {Array.from({ length: days }, (_, i) => {
+            const iso = prefix + String(i + 1).padStart(2, '0');
+            const filled = logged.has(iso);
+            return (
+              <View
+                key={iso}
+                style={{
+                  flex: 1,
+                  borderRadius: 4,
+                  height: filled ? 26 : iso === selectedDate ? 19 : 9,
+                  backgroundColor: filled
+                    ? theme.primary
+                    : iso === selectedDate
+                      ? theme.text
+                      : theme.border,
+                  opacity: iso > today ? 0.45 : 1,
+                }}
+              />
+            );
+          })}
+        </View>
+      </Pressable>
+    );
+  }, [selectedDate, savedDates, theme, today]);
+  const allDaysOpen = rewindDateGroups.every((g) => !collapsedRewindDates[g.dateIso]);
   const rewindItemTotal = rewindSections.reduce((sum, section) => sum + section.data.length, 0);
 
   const renderedRewindSections = useMemo(() => {
     return rewindSections.map((section) => ({
       ...section,
+      key: section.dateIso,
       data: collapsedRewindDates[section.dateIso] ? [] : section.data,
     }));
   }, [rewindSections, collapsedRewindDates]);
@@ -993,67 +1094,30 @@ export default function DailyWalkScreen() {
   const weekContainsToday = weekDates(weekStart).includes(today);
 
   return (
-    <View style={[styles.screen, { backgroundColor: colors.background, paddingTop: topModalInset + 8 }]}>
-      {/* FIX 5 — one unified header container: Rows 1-3 all share the exact
-          14px left/right edges of the accordion cards below. */}
-      <View style={styles.headerContainer}>
-        {/* Row 1 — Title & Theme Toggle */}
-        <View style={[styles.titleRow, { paddingHorizontal: H_PAD }]}>
-          <View style={styles.titleMeta}>
-            <View style={styles.titleIconRow}>
-              <SelahAppIconSvg size={22} color={theme.primary} />
-              <Text style={styles.headerTitle}>Daily Walk</Text>
-            </View>
-            <ScalePressable
-              style={styles.dateBadge}
-              onPress={() => setCalendarOpen(true)}
-              android_ripple={null}
-              accessibilityRole="button"
-              accessibilityLabel={`Selected date ${dateBadgeLabel}. Open calendar`}
-            >
-              <Text numberOfLines={1} style={styles.dateBadgeText}>
-                <CalendarSvg size={14} color={theme.primary} /> {dateBadgeLabel}
-              </Text>
-            </ScalePressable>
-          </View>
-          <ScalePressable
-            style={styles.themeToggle}
-            onPress={toggleTheme}
-            android_ripple={null}
-            accessibilityRole="button"
-            accessibilityLabel="Toggle dark or light theme"
-          >
-            <SunMoonSvg isDark={themeMode === 'dark'} size={20} color={theme.primary} />
-          </ScalePressable>
-        </View>
-
-        {/* Row 2 — Full-Size 50/50 Rewind & Calendar Buttons */}
-        <View style={styles.actionBar}>
-          <ScalePressable
-            style={styles.navButtonRewind}
+    <View
+      style={[
+        styles.screen,
+        { backgroundColor: theme.surface, width: '100%', maxWidth: 820, alignSelf: 'center' },
+      ]}
+    >
+      <AppHeader
+        title="Journal"
+        right={
+          <Action
+            label="History"
+            small
+            icon="history"
             onPress={() => {
-              refreshSavedDates();
+              Keyboard.dismiss();
+              flushRhemaDraft();
+              setHistoryFailed(false);
               setRewindOpen(true);
             }}
-            accessibilityRole="button"
-            accessibilityLabel="Open saved past days"
-          >
-            <RewindSvg size={18} color="#FFFFFF" />
-            <Text style={styles.navButtonRewindText}>Rewind</Text>
-          </ScalePressable>
-          <ScalePressable
-            style={styles.navButtonCalendar}
-            onPress={() => setCalendarOpen(true)}
-            accessibilityRole="button"
-            accessibilityLabel="Open calendar"
-          >
-            <CalendarSvg size={18} color={colors.primary} />
-            <Text style={styles.navButtonCalendarText}>Calendar</Text>
-          </ScalePressable>
-        </View>
-
-        {/* Row 3 — Sleek Week Switcher Bar Using Vector Chevron Icons */}
-        <View style={[styles.weekSwitcher, { width: innerWidth, marginHorizontal: H_PAD }]}>
+          />
+        }
+      />
+      <View style={{ backgroundColor: theme.surface }}>
+        <View style={[styles.weekSwitcher, { marginHorizontal: H_PAD }]}>
           <ScalePressable
             style={styles.weekSwitcherArrow}
             onPress={() => changeDate(isoShifted(selectedDate, -7))}
@@ -1063,7 +1127,35 @@ export default function DailyWalkScreen() {
             <ChevronLeftSvg size={20} color={theme.text} />
           </ScalePressable>
           <View style={styles.weekSwitcherCenter}>
-            <Text style={styles.weekSwitcherLabel}>{dateBadgeLabel}</Text>
+            <Pressable
+              style={[kit.row, { minHeight: 44, flexShrink: 1 }]}
+              onPress={() => setCalendarOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Choose journal date"
+            >
+              <Glyph name="calendar" size={18} color={theme.primary} />
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                style={[styles.weekSwitcherLabel, { flexShrink: 1 }]}
+              >
+                {dateBadgeLabel}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={showWeek ? 'Collapse week' : 'Expand week'}
+              accessibilityState={{ expanded: showWeek }}
+              onPress={() => setShowWeek((v) => !v)}
+              style={{
+                width: 44,
+                height: 44,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Chevron open={showWeek} />
+            </Pressable>
             {Boolean(selectedDate !== today) ? (
               <ScalePressable
                 style={styles.todayPill}
@@ -1076,7 +1168,10 @@ export default function DailyWalkScreen() {
             ) : null}
           </View>
           <ScalePressable
-            style={[styles.weekSwitcherArrow, weekContainsToday ? styles.weekSwitcherArrowDisabled : null]}
+            style={[
+              styles.weekSwitcherArrow,
+              weekContainsToday ? styles.weekSwitcherArrowDisabled : null,
+            ]}
             onPress={() => {
               const nextDate = isoShifted(selectedDate, 7);
               changeDate(nextDate <= today ? nextDate : today);
@@ -1088,9 +1183,8 @@ export default function DailyWalkScreen() {
             <ChevronRightSvg size={20} color={theme.text} />
           </ScalePressable>
         </View>
-
-          {/* Row 4 — Full-Width 7-Day Week Cards */}
-          <View style={[styles.strip, { width: innerWidth, marginHorizontal: H_PAD }]}>
+        <Fold open={showWeek}>
+          <View style={[styles.strip, { marginHorizontal: H_PAD, gap: 3 }]}>
             {weekDates(weekStart).map((dateIso) => {
               const active = dateIso === selectedDate;
               const isToday = dateIso === today;
@@ -1101,7 +1195,7 @@ export default function DailyWalkScreen() {
                   key={dateIso}
                   style={[
                     styles.dayCard,
-                    { width: dayCardW },
+                    { flex: 1 },
                     active ? styles.dayCardActive : null,
                     isFuture ? styles.dayCardDisabled : null,
                   ]}
@@ -1128,644 +1222,712 @@ export default function DailyWalkScreen() {
                   >
                     {date.getDate()}
                   </Text>
+                  {savedDates.includes(dateIso) && (
+                    <View
+                      style={{
+                        width: 4,
+                        height: 4,
+                        borderRadius: 2,
+                        backgroundColor: active ? theme.primaryForeground : theme.primary,
+                        marginTop: 2,
+                      }}
+                    />
+                  )}
                 </ScalePressable>
               );
             })}
           </View>
+        </Fold>
+        <View style={{ marginHorizontal: H_PAD, marginVertical: 6 }}>
+          <Segments
+            labels={['Rhema', 'Devotion', 'Worship', 'Prayer']}
+            index={['rhema', 'devotion', 'worship', 'prayer'].indexOf(openCard)}
+            onSelect={(i) => {
+              const k: CardKey = (['rhema', 'devotion', 'worship', 'prayer'] as const)[i];
+              if (k === openCard) return;
+              if (openCard === 'prayer') handleAddPoint();
+              else addSectionEntry(openCard);
+              setInteracted(true);
+              setAnsweredPoint(null);
+              setOpenCard(k);
+            }}
+          />
         </View>
-
-      <ScrollView
-        contentContainerStyle={styles.cards}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
+      </View>
+      <Animated.View
+        entering={interacted && motion ? paneEntry : undefined}
+        key={openCard + selectedDate}
+        style={{ flex: 1 }}
       >
-        {/* Card 1: Rhema — sparkle icon + 5 pastel color dots */}
-        <AccordionCard
-          key="rhema"
-          delay={0}
-          styles={styles}
-          open={openCard === 'rhema'}
-          onToggle={() => toggleCard('rhema')}
-          icon={<SparkleRhemaSvg size={18} color={theme.primary} />}
-          title="Rhema — Word from God"
-          badge={selectedEntries('rhema').length}
+        <ScrollView
+          ref={editorScroll}
+          scrollEventThrottle={64}
+          onScroll={(e) => {
+            scrollY.current = e.nativeEvent.contentOffset.y;
+          }}
+          automaticallyAdjustKeyboardInsets
+          contentContainerStyle={styles.cards}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
         >
-        {/* Rhema composer — "1. Select Word of God" and "2. What God Spoke to
+          {/* Card 1: Rhema — sparkle icon + 5 pastel color dots */}
+          {openCard === 'rhema' && (
+            <JournalSection
+              styles={styles}
+              icon={<SparkleRhemaSvg size={18} color={theme.primary} />}
+              title="What did God speak to you?"
+              badge={selectedEntries('rhema').length}
+            >
+              {/* Rhema composer — "Choose scripture" and "2. What God Spoke to
             Me Through This Word" are ALWAYS visible together. The reflection,
             verse picks, note and colour auto-save to SQLite (350ms typing
             debounce; verse/colour/note persist instantly) — no Save button.
             "+ New Rhema" finalizes the draft so several entries per day are
             effortless. */}
-        <View style={styles.rhemaComposer}>
-          {/* 1 — Word of God (+ attached ScriptureBox while a verse is picked) */}
-          <ScalePressable
-            style={styles.attachChipPrompt}
-            onPress={() => setVerseTarget({ kind: 'rhema-draft' })}
-            accessibilityRole="button"
-            accessibilityLabel="Select Word of God — pick a Bible verse for this Rhema"
-          >
-            <Text numberOfLines={1} style={styles.attachChipPromptText}>
-              1. Select Word of God
-            </Text>
-          </ScalePressable>
-          {Boolean(rhemaDraftVerse) ? (
-            <ScriptureBox
-              theme={theme}
-              styles={styles}
-              reference={
-                rhemaDraftVerse
-                  ? `${rhemaDraftVerse.bookName} ${rhemaDraftVerse.chapter}:${rhemaDraftVerse.verse}`
-                  : ''
-              }
-              versionLabel={rhemaDraftVerse ? versionLabelFor(rhemaDraftVerse) : ''}
-              text={rhemaDraftVerse ? verseTextForStorage(rhemaDraftVerse) : ''}
-              note={rhemaDraftVerse?.note ?? ''}
-              onNoteChange={handleRhemaDraftNoteChange}
-              onDetach={detachRhemaDraftVerse}
-              onChangeVerse={() => setVerseTarget({ kind: 'rhema-draft' })}
-            />
-          ) : null}
-          {/* 2 — What God Spoke to Me (auto-saved while typing) */}
-          <Text style={styles.rhemaComposerLabel}>
-            2. What God Spoke to Me Through This Word
-          </Text>
-          <TextInput
-            style={styles.pointInput}
-            value={rhemaDraftText}
-            onChangeText={handleRhemaDraftTextChange}
-            placeholder="Write the promise, instruction, or revelation God gave you from this verse..."
-            placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
-            multiline
-          />
-          {/* Task 5 — bottom action/color bar: the 5 highlight dots on the
-              left, the concise "✓ Saved" status (never clips or drops
-              letters) and the "+ Add" pill on the right. */}
-          <View style={styles.composerActionBar}>
-            <View style={styles.composerDots}>
-              {HIGHLIGHT_COLORS.map((color) => {
-                const active = rhemaDraftColor === color.hex;
-                return (
-                  <ScalePressable
-                    key={color.key}
-                    style={[
-                      styles.composerColorDot,
-                      { backgroundColor: color.hex },
-                      active ? styles.colorDotActive : null,
-                    ]}
-                    onPress={() => handleRhemaDraftColor(color.hex)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Highlight Rhema draft in ${color.englishName}`}
-                  />
-                );
-              })}
-            </View>
-            <View style={styles.composerActions}>
-              {Boolean(rhemaShowAutoSaved) ? (
-                <Text numberOfLines={1} style={styles.rhemaAutoSavedText}>✓ Saved</Text>
-              ) : null}
-              {Boolean(rhemaDraftText.trim().length > 0 || rhemaDraftVerse) ? (
+              <View style={styles.rhemaComposer}>
+                {/* 1 — Word of God (+ attached ScriptureBox while a verse is picked) */}
                 <ScalePressable
-                  style={styles.composerAddButton}
-                  onPress={handleStartNewRhema}
+                  style={styles.attachChipPrompt}
+                  onPress={() => setVerseTarget({ kind: 'rhema-draft' })}
                   accessibilityRole="button"
-                  accessibilityLabel="Add a new Rhema entry"
+                  accessibilityLabel="Select Word of God — pick a Bible verse for this Rhema"
                 >
-                  <Text style={styles.composerAddText}>+ Add</Text>
+                  <Text numberOfLines={1} style={styles.attachChipPromptText}>
+                    ＋ Choose scripture
+                  </Text>
                 </ScalePressable>
-              ) : null}
-            </View>
-          </View>
-        </View>
-        {/* Saved cards for the day — the composer's own draft row stays inside
-            the composer above (never duplicated below it). */}
-        <EntrySectionBody
-          theme={theme}
-          styles={styles}
-          section="rhema"
-          entries={selectedEntries('rhema').filter((entry) => entry.id !== activeRhemaDraftId)}
-          legacyVerses={legacyVersesOf('rhema')}
-          newEntryText={newSectionText.rhema}
-          placeholder={placeholders.rhema}
-          composerColor={newSectionColor.rhema}
-          onComposerColorChange={(hex) => toggleComposerColor('rhema', hex)}
-          selectedEntryId={selectedEntryId}
-          onSelectEntry={(id) => setSelectedEntryId(id)}
-          onAddEntry={addSectionEntry}
-          onNewEntryTextChange={(text) =>
-            setNewSectionText((previous) => ({ ...previous, rhema: text }))}
-          onEntryContentChange={changeEntryContent}
-          onEntryColorToggle={toggleEntryColor}
-          onRemoveEntry={removeEntry}
-          onAttachVerse={(entry) => setVerseTarget({ kind: 'entry', entryId: entry.id })}
-          onDetachEntryVerse={detachEntryVerse}
-          onEntryVerseNoteChange={changeEntryVerseNote}
-          onNoteChange={changeVerseNote}
-          onRemoveVerse={removeVerseRow}
-          hideComposer
-        />
-        </AccordionCard>
-
-        {/* Card 2: Daily Devotion */}
-        <AccordionCard
-          key="devotion"
-          delay={50}
-          styles={styles}
-          open={openCard === 'devotion'}
-          onToggle={() => toggleCard('devotion')}
-          icon={<BibleBookSvg size={18} color={theme.primary} />}
-          title="Daily Devotion — What I Understood"
-          badge={selectedEntries('devotion').length}
-        >
-          <EntrySectionBody
-            theme={theme}
-            styles={styles}
-            section="devotion"
-            entries={selectedEntries('devotion')}
-            legacyVerses={legacyVersesOf('devotion')}
-            newEntryText={newSectionText.devotion}
-            placeholder={placeholders.devotion}
-            composerColor={newSectionColor.devotion}
-            onComposerColorChange={(hex) => toggleComposerColor('devotion', hex)}
-            selectedEntryId={selectedEntryId}
-            onSelectEntry={(id) => setSelectedEntryId(id)}
-            onAddEntry={addSectionEntry}
-            onNewEntryTextChange={(text) =>
-              setNewSectionText((previous) => ({ ...previous, devotion: text }))}
-            onEntryContentChange={changeEntryContent}
-            onEntryColorToggle={toggleEntryColor}
-            onRemoveEntry={removeEntry}
-            onAttachVerse={(entry) => setVerseTarget({ kind: 'entry', entryId: entry.id })}
-            onDetachEntryVerse={detachEntryVerse}
-            onEntryVerseNoteChange={changeEntryVerseNote}
-            onNoteChange={changeVerseNote}
-            onRemoveVerse={removeVerseRow}
-          />
-        </AccordionCard>
-
-        {/* Card 3: Prayer & Worship — heart to God */}
-        <AccordionCard
-          key="worship"
-          delay={100}
-          styles={styles}
-          open={openCard === 'worship'}
-          onToggle={() => toggleCard('worship')}
-          icon={<PrayerHandsSvg size={18} color={theme.primary} />}
-          title="Prayer & Worship — Heart to God"
-          badge={selectedEntries('worship').length}
-        >
-          <EntrySectionBody
-            theme={theme}
-            styles={styles}
-            section="worship"
-            entries={selectedEntries('worship')}
-            legacyVerses={legacyVersesOf('worship')}
-            newEntryText={newSectionText.worship}
-            placeholder={placeholders.worship}
-            composerColor={newSectionColor.worship}
-            onComposerColorChange={(hex) => toggleComposerColor('worship', hex)}
-            selectedEntryId={selectedEntryId}
-            onSelectEntry={(id) => setSelectedEntryId(id)}
-            onAddEntry={addSectionEntry}
-            onNewEntryTextChange={(text) =>
-              setNewSectionText((previous) => ({ ...previous, worship: text }))}
-            onEntryContentChange={changeEntryContent}
-            onEntryColorToggle={toggleEntryColor}
-            onRemoveEntry={removeEntry}
-            onAttachVerse={(entry) => setVerseTarget({ kind: 'entry', entryId: entry.id })}
-            onDetachEntryVerse={detachEntryVerse}
-            onEntryVerseNoteChange={changeEntryVerseNote}
-            onNoteChange={changeVerseNote}
-            onRemoveVerse={removeVerseRow}
-          />
-        </AccordionCard>
-
-        {/* Card 4: Prayer Points — Requests & Answers (checklist + Answered) */}
-        <AccordionCard
-          key="prayer"
-          delay={150}
-          styles={styles}
-          open={openCard === 'prayer'}
-          onToggle={() => toggleCard('prayer')}
-          icon={<ChecklistSvg size={18} color={theme.primary} />}
-          title="Prayer Points — Requests & Answers"
-          badge={points.length}
-        >
-          {/* Add a request for this date (optional verse attached at add time) */}
-          {pendingPrayerVerse ? (
-            <View style={styles.scriptureBox}>
-              <View style={styles.scriptureHeader}>
-                <Text numberOfLines={1} style={styles.scriptureRef}>
-                  📖 {pendingPrayerVerse.bookName} {pendingPrayerVerse.chapter}:{pendingPrayerVerse.verse}
-                </Text>
-                <Pressable
-                  hitSlop={6}
-                  onPress={() => setPendingPrayerVerse(null)}
-                  accessibilityRole="button"
-                  accessibilityLabel="Remove the verse attached to this new prayer"
-                >
-                  <Text style={styles.scriptureRemove}>✕</Text>
-                </Pressable>
-              </View>
-              <VerseRows
-                rows={pendingPrayerVerse.verses.length > 0
-                  ? pendingPrayerVerse.verses.map((verse) => ({ verse: verse.verse, text: verse.text }))
-                  : [{ verse: null, text: pendingPrayerVerse.text }]}
-                rtl={isRtlVersionLabel(pendingPrayerVerse.languageName || pendingPrayerVerse.versionShortName)}
-              />
-              <View style={styles.languageBadge}>
-                <Text numberOfLines={1} style={styles.languageBadgeText}>
-                  {pendingPrayerVerse.languageName || '—'} • {pendingPrayerVerse.versionShortName}
-                </Text>
-              </View>
-            </View>
-          ) : null}
-          <View style={styles.addRow}>
-            <TextInput
-              style={styles.addInput}
-              placeholder="Add a prayer request (e.g., Family health, wisdom, exams)..."
-              placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
-              value={newRequest}
-              onChangeText={setNewRequest}
-              onSubmitEditing={handleAddPoint}
-              returnKeyType="done"
-            />
-          </View>
-          {/* Task 5 — unified composer action/color bar for Prayer Points. */}
-          <View style={styles.composerActionBar}>
-            <View style={styles.composerDots}>
-              {HIGHLIGHT_COLORS.map((color) => {
-                const active = prayerDraftColor === color.id;
-                return (
-                  <ScalePressable
-                    key={color.key}
-                    style={[
-                      styles.composerColorDot,
-                      { backgroundColor: color.hex },
-                      active ? styles.colorDotActive : null,
-                    ]}
-                    onPress={() => togglePrayerDraftColor(color.id)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Highlight new prayer requests in ${color.englishName}`}
+                {Boolean(rhemaDraftVerse) ? (
+                  <ScriptureBox
+                    theme={theme}
+                    styles={styles}
+                    reference={
+                      rhemaDraftVerse
+                        ? `${rhemaDraftVerse.bookName} ${rhemaDraftVerse.chapter}:${rhemaDraftVerse.verse}`
+                        : ''
+                    }
+                    versionLabel={rhemaDraftVerse ? versionLabelFor(rhemaDraftVerse) : ''}
+                    text={rhemaDraftVerse ? verseTextForStorage(rhemaDraftVerse) : ''}
+                    note={rhemaDraftVerse?.note ?? ''}
+                    onNoteChange={handleRhemaDraftNoteChange}
+                    onDetach={detachRhemaDraftVerse}
+                    onChangeVerse={() => setVerseTarget({ kind: 'rhema-draft' })}
                   />
-                );
-              })}
-            </View>
-            <View style={styles.composerActions}>
-              <ScalePressable
-                style={[styles.composerAddButton, newRequest.trim() ? null : styles.addButtonDisabled]}
-                onPress={handleAddPoint}
-                accessibilityRole="button"
-                accessibilityLabel={pendingPrayerVerse ? 'Add prayer request with attached verse' : 'Add prayer request'}
-              >
-                <Text style={styles.composerAddText}>{pendingPrayerVerse ? 'Add + Verse' : 'Add'}</Text>
-              </ScalePressable>
-            </View>
-          </View>
-          <ScalePressable
-            style={styles.attachChip}
-            onPress={() => setVerseTarget({ kind: 'new-prayer' })}
-            accessibilityRole="button"
-            accessibilityLabel={pendingPrayerVerse ? 'Change the verse attached to this new prayer' : 'Attach a Bible verse to this new prayer'}
-          >
-            <PlusVerseSvg size={13} color={theme.primary} />
-            <Text style={styles.attachChipText}>
-              {pendingPrayerVerse ? 'Change Verse' : '+ Attach Bible Verse (optional)'}
-            </Text>
-          </ScalePressable>
+                ) : null}
+                {/* 2 — What God Spoke to Me (auto-saved while typing) */}
 
-          {/* All / Answered filter */}
-          <View style={styles.filterRow}>
-            <ScalePressable
-              style={[styles.filterPill, prayerFilter === 'all' ? styles.filterPillActive : null]}
-              onPress={() => setPrayerFilter('all')}
-              accessibilityRole="button"
-              accessibilityLabel="Show all prayer points"
-            >
-              <Text style={[styles.filterPillText, prayerFilter === 'all' ? styles.filterPillTextActive : null]}>
-                All ({points.length})
-              </Text>
-            </ScalePressable>
-            <ScalePressable
-              style={[styles.filterPill, prayerFilter === 'answered' ? styles.filterPillActive : null]}
-              onPress={() => setPrayerFilter('answered')}
-              accessibilityRole="button"
-              accessibilityLabel="Show answered prayer points"
-            >
-              <Text
-                style={[
-                  styles.filterPillText,
-                  prayerFilter === 'answered' ? styles.filterPillTextActive : null,
-                ]}
-              >
-                Answered ({answeredCount})
-              </Text>
-            </ScalePressable>
-          </View>
-
-          {filteredPoints.length === 0 ? (
-            <Text style={styles.emptyPoints}>
-              {prayerFilter === 'answered'
-                ? 'No answered prayers for this day yet.'
-                : 'No prayer points for this day yet.'}
-            </Text>
-          ) : (
-            filteredPoints.map((point, index) => {
-              const answered = point.is_answered === 1;
-              // Task 5 — the picked highlight color tints the saved prayer
-              // card (bg / border / badge / text) just like the other
-              // sections, in both the main view and Rewind.
-              const pointHighlight = point.color
-                ? getHighlightStyle(point.color, theme.isDark)
-                : null;
-              // Narrowed verse locals keep the Boolean(...) child gates both
-              // crash-proof (empty strings never leak into <View>) and
-              // type-safe for the strictly-typed ScriptureBox props.
-              const pointVerseText = point.verse_text ?? '';
-              const pointVerseRef = point.verse_ref ?? '';
-              const hasPointVerse = Boolean(
-                pointVerseText.trim().length > 0 && pointVerseRef.trim().length > 0,
-              );
-              return (
-                <View key={point.id} style={styles.pointStack}>
-                  <View
-                    style={[
-                      styles.pointBlock,
-                      answered ? styles.pointBlockAnswered : null,
-                      pointHighlight
-                        ? {
-                            backgroundColor: pointHighlight.backgroundColor,
-                            borderColor: pointHighlight.borderColor,
-                            borderLeftWidth: 3,
-                          }
-                        : null,
-                    ]}
-                  >
-                    <View style={styles.pointTopRow}>
-                      <SerialBadge
-                        number={index + 1}
-                        color={pointHighlight?.backgroundColor}
-                        textColor={pointHighlight?.textColor}
-                        borderColor={pointHighlight?.borderColor}
-                      />
-                      <TextInput
-                        style={[
-                          styles.pointInput,
-                          pointHighlight ? { color: pointHighlight.textColor } : null,
-                        ]}
-                        value={point.request_text}
-                        onChangeText={(text) => changePointText(point, text)}
-                        placeholder="Add a prayer request (e.g., Family health, wisdom, exams)..."
-                        placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
-                        multiline
-                      />
+                <TextInput
+                  underlineColorAndroid="transparent"
+                  style={[
+                    styles.pointInput,
+                    {
+                      minHeight: 110,
+                      borderWidth: 0,
+                      backgroundColor: 'transparent',
+                      paddingHorizontal: 0,
+                      lineHeight: 28,
+                      fontSize: 19,
+                    },
+                  ]}
+                  value={rhemaDraftText}
+                  onChangeText={handleRhemaDraftTextChange}
+                  placeholder="Write a thought…"
+                  placeholderTextColor={theme.textMuted}
+                  multiline
+                />
+                <View style={styles.composerActionBar}>
+                  <View style={styles.composerDots}>
+                    {HIGHLIGHT_COLORS.map((color) => {
+                      const active = rhemaDraftColor === color.hex;
+                      return (
+                        <ScalePressable
+                          key={color.key}
+                          style={[
+                            styles.composerColorDot,
+                            { backgroundColor: color.hex },
+                            active ? styles.colorDotActive : null,
+                          ]}
+                          onPress={() => handleRhemaDraftColor(color.hex)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Highlight Rhema draft in ${color.englishName}`}
+                        />
+                      );
+                    })}
+                  </View>
+                  <View style={styles.composerActions}>
+                    {Boolean(rhemaDraftText.trim().length > 0 || rhemaDraftVerse) ? (
                       <ScalePressable
-                        style={[styles.checkBox, answered ? styles.checkBoxActive : null]}
-                        onPress={() => handleTogglePoint(point)}
-                        accessibilityRole="checkbox"
-                        accessibilityState={{ checked: answered }}
-                        accessibilityLabel={`Mark "${point.request_text}" as ${answered ? 'pending' : 'answered'}`}
-                      >
-                        {answered ? <Text style={styles.checkMark}>✓</Text> : null}
-                      </ScalePressable>
-                      <Pressable
-                        style={styles.pointRemove}
-                        hitSlop={8}
-                        onPress={() => handleDeletePoint(point)}
+                        style={styles.composerAddButton}
+                        onPress={handleStartNewRhema}
                         accessibilityRole="button"
-                        accessibilityLabel={`Delete prayer point "${point.request_text}"`}
+                        accessibilityLabel="Add a new Rhema entry"
                       >
-                        <Text style={styles.pointRemoveIcon}>✕</Text>
-                      </Pressable>
-                    </View>
-                    {/* Task 5 — always-visible 5-color dots on each saved
-                        prayer card (color applies in this view + Rewind). */}
-                    <View style={styles.rhemaInlineColorRow}>
-                      {HIGHLIGHT_COLORS.map((color) => {
-                        const active = point.color === color.id;
-                        return (
-                          <ScalePressable
-                            key={color.key}
-                            style={[
-                              styles.colorDot,
-                              { backgroundColor: color.hex },
-                              active ? styles.colorDotActive : null,
-                            ]}
-                            onPress={() => changePointColor(point, color.id)}
-                            accessibilityRole="button"
-                            accessibilityLabel={`Highlight prayer point ${index + 1} in ${color.englishName}`}
-                          />
-                        );
-                      })}
-                    </View>
-                    {Boolean(answered && point.answered_date) ? (
-                      <Text style={styles.pointAnsweredDate}>
-                        ✓ Answered · {point.answered_date}
-                      </Text>
+                        <Text style={styles.composerAddText}>+ New</Text>
+                      </ScalePressable>
                     ) : null}
-                    {hasPointVerse ? (
-                      <ScriptureBox
-                        theme={theme}
-                        styles={styles}
-                        reference={pointVerseRef}
-                        versionLabel={point.verse_version_id ?? ''}
-                        text={pointVerseText}
-                        note={point.verse_note ?? ''}
-                        onNoteChange={(note) => changePointVerseNote(point, note)}
-                        onDetach={() => detachPointVerse(point)}
-                        onChangeVerse={() => setVerseTarget({ kind: 'prayer', pointId: point.id })}
-                      />
-                    ) : (
-                      <ScalePressable
-                        style={styles.attachChipPrompt}
-                        onPress={() => setVerseTarget({ kind: 'prayer', pointId: point.id })}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Add supporting Bible verse to Point ${index + 1}`}
-                      >
-                        <Text numberOfLines={1} style={styles.attachChipPromptText}>
-                          📖 + Add supporting Bible verse to Point #{index + 1}
-                        </Text>
-                      </ScalePressable>
-                    )}
                   </View>
                 </View>
-              );
-            })
-          )}
-        </AccordionCard>
-      </ScrollView>
-
-      {/* Rewind Past Days — Highlights-style full-screen archive */}
-      <Modal
-        visible={rewindOpen}
-        animationType="fade"
-        statusBarTranslucent={true}
-        onRequestClose={() => setRewindOpen(false)}
-      >
-        <View style={[styles.rewindScreen, { backgroundColor: colors.background }]}>
-          {/* Header: title + count badge · calendar filter · close */}
-          <View style={[styles.rewindHeader, { paddingTop: topModalInset + 10, paddingBottom: 12, backgroundColor: colors.background }]}>
-            <View style={styles.rewindHeaderTitleWrap}>
-              <Text numberOfLines={1} style={styles.rewindTitle}>Rewind Past Days</Text>
-              <View style={styles.rewindCountBadge}>
-                <Text style={styles.rewindCountText}>{rewindItemTotal}</Text>
               </View>
-            </View>
-            <View style={styles.rewindHeaderActions}>
-              <ScalePressable
-                style={[
-                  styles.rewindCalendarButton,
-                  rewindDateFilter ? styles.rewindCalendarButtonActive : null,
-                ]}
-                onPress={() => setRewindCalendarOpen(true)}
-                accessibilityRole="button"
-                accessibilityLabel="Filter the archive by date"
-              >
-                <CalendarSvg size={16} color={rewindDateFilter ? theme.primaryForeground : colors.primary} />
-                <Text
+              {/* Saved cards for the day — the composer's own draft row stays inside
+            the composer above (never duplicated below it). */}
+              <EntrySectionBody
+                theme={theme}
+                styles={styles}
+                section="rhema"
+                entries={selectedEntries('rhema').filter((entry) => entry.id !== activeRhemaDraftId)}
+                legacyVerses={legacyVersesOf('rhema')}
+                newEntryText={newSectionText.rhema}
+                placeholder={placeholders.rhema}
+                composerColor={newSectionColor.rhema}
+                onComposerColorChange={(hex) => toggleComposerColor('rhema', hex)}
+                selectedEntryId={selectedEntryId}
+                onSelectEntry={(id) => setSelectedEntryId(id)}
+                onAddEntry={addSectionEntry}
+                onNewEntryTextChange={(text) =>
+                  setNewSectionText((previous) => ({ ...previous, rhema: text }))
+                }
+                onEntryContentChange={changeEntryContent}
+                onEntryColorToggle={toggleEntryColor}
+                onRemoveEntry={removeEntry}
+                onAttachVerse={(entry) => setVerseTarget({ kind: 'entry', entryId: entry.id })}
+                onDetachEntryVerse={detachEntryVerse}
+                onEntryVerseNoteChange={changeEntryVerseNote}
+                onNoteChange={changeVerseNote}
+                onRemoveVerse={removeVerseRow}
+                hideComposer
+              />
+            </JournalSection>
+          )}
+
+          {/* Card 2: Daily Devotion */}
+          {openCard === 'devotion' && (
+            <JournalSection
+              styles={styles}
+              icon={<BibleBookSvg size={18} color={theme.primary} />}
+              title="What did you learn?"
+              badge={selectedEntries('devotion').length}
+            >
+              <EntrySectionBody
+                theme={theme}
+                styles={styles}
+                section="devotion"
+                entries={selectedEntries('devotion')}
+                legacyVerses={legacyVersesOf('devotion')}
+                newEntryText={newSectionText.devotion}
+                placeholder={placeholders.devotion}
+                composerColor={newSectionColor.devotion}
+                onComposerColorChange={(hex) => toggleComposerColor('devotion', hex)}
+                selectedEntryId={selectedEntryId}
+                onSelectEntry={(id) => setSelectedEntryId(id)}
+                onAddEntry={addSectionEntry}
+                onNewEntryTextChange={(text) => saveSection('devotion', text)}
+                onEntryContentChange={changeEntryContent}
+                onEntryColorToggle={toggleEntryColor}
+                onRemoveEntry={removeEntry}
+                onAttachVerse={(entry) => setVerseTarget({ kind: 'entry', entryId: entry.id })}
+                onDetachEntryVerse={detachEntryVerse}
+                onEntryVerseNoteChange={changeEntryVerseNote}
+                onNoteChange={changeVerseNote}
+                onRemoveVerse={removeVerseRow}
+              />
+            </JournalSection>
+          )}
+
+          {/* Card 3: Prayer & Worship — heart to God */}
+          {openCard === 'worship' && (
+            <JournalSection
+              styles={styles}
+              icon={<PrayerHandsSvg size={18} color={theme.primary} />}
+              title="Prayer and thanksgiving"
+              badge={selectedEntries('worship').length}
+            >
+              <EntrySectionBody
+                theme={theme}
+                styles={styles}
+                section="worship"
+                entries={selectedEntries('worship')}
+                legacyVerses={legacyVersesOf('worship')}
+                newEntryText={newSectionText.worship}
+                placeholder={placeholders.worship}
+                composerColor={newSectionColor.worship}
+                onComposerColorChange={(hex) => toggleComposerColor('worship', hex)}
+                selectedEntryId={selectedEntryId}
+                onSelectEntry={(id) => setSelectedEntryId(id)}
+                onAddEntry={addSectionEntry}
+                onNewEntryTextChange={(text) => saveSection('worship', text)}
+                onEntryContentChange={changeEntryContent}
+                onEntryColorToggle={toggleEntryColor}
+                onRemoveEntry={removeEntry}
+                onAttachVerse={(entry) => setVerseTarget({ kind: 'entry', entryId: entry.id })}
+                onDetachEntryVerse={detachEntryVerse}
+                onEntryVerseNoteChange={changeEntryVerseNote}
+                onNoteChange={changeVerseNote}
+                onRemoveVerse={removeVerseRow}
+              />
+            </JournalSection>
+          )}
+
+          {/* Card 4: Prayer requests (checklist + Answered) */}
+          {openCard === 'prayer' && (
+            <JournalSection
+              styles={styles}
+              icon={<ChecklistSvg size={18} color={theme.primary} />}
+              title="Prayer requests"
+              badge={points.length}
+            >
+              {/* Add a request for this date (optional verse attached at add time) */}
+              {pendingPrayerVerse ? (
+                <View style={styles.scriptureBox}>
+                  <View style={styles.scriptureHeader}>
+                    <Text numberOfLines={1} style={styles.scriptureRef}>
+                      📖 {pendingPrayerVerse.bookName} {pendingPrayerVerse.chapter}:
+                      {pendingPrayerVerse.verse}
+                    </Text>
+                    <Pressable
+                      hitSlop={6}
+                      onPress={() => {
+                        setPendingPrayerVerse(null);
+                        savePrayer(newRequest, null);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel="Remove the verse attached to this new prayer"
+                    >
+                      <Text style={styles.scriptureRemove}>✕</Text>
+                    </Pressable>
+                  </View>
+                  <VerseRows
+                    rows={
+                      pendingPrayerVerse.verses.length > 0
+                        ? pendingPrayerVerse.verses.map((verse) => ({
+                            verse: verse.verse,
+                            text: verse.text,
+                          }))
+                        : [{ verse: null, text: pendingPrayerVerse.text }]
+                    }
+                    rtl={isRtlVersionLabel(
+                      pendingPrayerVerse.languageName || pendingPrayerVerse.versionShortName,
+                    )}
+                  />
+                  <View style={styles.languageBadge}>
+                    <Text numberOfLines={1} style={styles.languageBadgeText}>
+                      {pendingPrayerVerse.languageName || '—'} • {pendingPrayerVerse.versionShortName}
+                    </Text>
+                  </View>
+                </View>
+              ) : null}
+              <View style={styles.addRow}>
+                <TextInput
+                  underlineColorAndroid="transparent"
+                  multiline
                   style={[
-                    styles.rewindCalendarButtonText,
-                    rewindDateFilter ? styles.rewindCalendarButtonTextActive : null,
+                    styles.addInput,
+                    {
+                      minHeight: 142,
+                      fontSize: 19,
+                      lineHeight: 28,
+                      paddingHorizontal: 0,
+                      borderWidth: 0,
+                      backgroundColor: 'transparent',
+                      textAlignVertical: 'top',
+                    },
                   ]}
+                  placeholder="What are you praying for?"
+                  placeholderTextColor={theme.textMuted}
+                  value={newRequest}
+                  onChangeText={(v) => savePrayer(v)}
+                />
+              </View>
+              {editingPrayer !== null && (
+                <Pressable
+                  style={[styles.attachChip, { minHeight: 42, justifyContent: 'center' }]}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    const active = getPrayerPointsForDate(selectedDate).find(
+                      (p) => p.id === editingPrayer,
+                    );
+                    if (active) {
+                      handleAddPoint();
+                      handleTogglePoint(active);
+                    }
+                  }}
                 >
-                  {rewindDateFilter ? 'Filtered' : 'Calendar'}
+                  <Text style={{ color: theme.primary }}>Mark answered</Text>
+                </Pressable>
+              )}
+              <View style={styles.composerActionBar}>
+                <View style={styles.composerDots}>
+                  {HIGHLIGHT_COLORS.map((color) => {
+                    const active = prayerDraftColor === color.id;
+                    return (
+                      <ScalePressable
+                        key={color.key}
+                        style={[
+                          styles.composerColorDot,
+                          { backgroundColor: color.hex },
+                          active ? styles.colorDotActive : null,
+                        ]}
+                        onPress={() => togglePrayerDraftColor(color.id)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Highlight new prayer requests in ${color.englishName}`}
+                      />
+                    );
+                  })}
+                </View>
+                <View style={styles.composerActions}>
+                  {(!!newRequest.trim() || !!pendingPrayerVerse) && (
+                    <ScalePressable
+                      style={styles.composerAddButton}
+                      onPress={handleAddPoint}
+                      accessibilityRole="button"
+                      accessibilityLabel="Start another prayer request"
+                    >
+                      <Text style={styles.composerAddText}>+ New</Text>
+                    </ScalePressable>
+                  )}
+                </View>
+              </View>
+              <ScalePressable
+                style={styles.attachChip}
+                onPress={() => setVerseTarget({ kind: 'new-prayer' })}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  pendingPrayerVerse
+                    ? 'Change the verse attached to this new prayer'
+                    : 'Attach a Bible verse to this new prayer'
+                }
+              >
+                <PlusVerseSvg size={13} color={theme.primary} />
+                <Text style={styles.attachChipText}>
+                  {pendingPrayerVerse ? 'Change verse' : 'Attach verse'}
                 </Text>
               </ScalePressable>
+
+              {points.length > 0 && (
+                <Segments
+                  labels={[`All (${points.length})`, `Answered (${answeredCount})`]}
+                  index={prayerFilter === 'all' ? 0 : 1}
+                  onSelect={(i) => setPrayerFilter(i === 0 ? 'all' : 'answered')}
+                />
+              )}
+              {filteredPoints.length === 0 ? (
+                points.length > 0 && prayerFilter === 'answered' ? (
+                  <Text style={styles.emptyPoints}>No answered prayers for this day yet.</Text>
+                ) : null
+              ) : (
+                filteredPoints.map((point, index) => {
+                  const answered = point.is_answered === 1;
+                  // Task 5 — the picked highlight color tints the saved prayer
+                  // card (bg / border / badge / text) just like the other
+                  // sections, in both the main view and Rewind.
+                  const pointHighlight = point.color
+                    ? getHighlightStyle(point.color, theme.isDark)
+                    : null;
+                  // Narrowed verse locals keep the Boolean(...) child gates both
+                  // crash-proof (empty strings never leak into <View>) and
+                  // type-safe for the strictly-typed ScriptureBox props.
+                  const pointVerseText = point.verse_text ?? '';
+                  const pointVerseRef = point.verse_ref ?? '';
+                  const hasPointVerse = Boolean(
+                    pointVerseText.trim().length > 0 && pointVerseRef.trim().length > 0,
+                  );
+                  return (
+                    <View key={point.id} style={styles.pointStack}>
+                      <View
+                        style={[
+                          styles.pointBlock,
+                          answered ? styles.pointBlockAnswered : null,
+                          pointHighlight
+                            ? {
+                                backgroundColor: pointHighlight.backgroundColor,
+                                borderColor: pointHighlight.borderColor,
+                                borderLeftWidth: 3,
+                              }
+                            : null,
+                        ]}
+                      >
+                        <View style={styles.pointTopRow}>
+                          <SerialBadge
+                            number={index + 1}
+                            color={pointHighlight?.backgroundColor}
+                            textColor={pointHighlight?.textColor}
+                            borderColor={pointHighlight?.borderColor}
+                          />
+                          <TextInput
+                            underlineColorAndroid="transparent"
+                            style={[
+                              styles.pointInput,
+                              pointHighlight ? { color: pointHighlight.textColor } : null,
+                            ]}
+                            value={point.request_text}
+                            onChangeText={(text) => changePointText(point, text)}
+                            placeholder="What are you praying for?"
+                            placeholderTextColor={theme.textMuted}
+                            multiline
+                          />
+                          <ScalePressable
+                            style={[styles.checkBox, answered ? styles.checkBoxActive : null]}
+                            onPress={() => handleTogglePoint(point)}
+                            accessibilityRole="checkbox"
+                            accessibilityState={{ checked: answered }}
+                            accessibilityLabel={`Mark "${point.request_text}" as ${answered ? 'pending' : 'answered'}`}
+                          >
+                            {answered ? <Text style={styles.checkMark}>✓</Text> : null}
+                          </ScalePressable>
+                          <Pressable
+                            style={styles.pointRemove}
+                            hitSlop={8}
+                            onPress={() => handleDeletePoint(point)}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Delete prayer point "${point.request_text}"`}
+                          >
+                            <Text style={styles.pointRemoveIcon}>✕</Text>
+                          </Pressable>
+                        </View>
+                        {answeredPoint?.id === point.id && (
+                          <Animated.View
+                            ref={answerActions}
+                            onLayout={showAnswerActions}
+                            entering={motion ? paneEntry : undefined}
+                            style={{ paddingVertical: 8, gap: 8 }}
+                          >
+                            <View style={[kit.row, { justifyContent: 'space-between' }]}>
+                              <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>
+                                Mark as answered?
+                              </Text>
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel="Cancel marking answered"
+                                style={kit.tap}
+                                onPress={() => setAnsweredPoint(null)}
+                              >
+                                <Glyph name="close" size={17} color={theme.textMuted} />
+                              </Pressable>
+                            </View>
+                            <Action label="Mark answered" solid onPress={handleSkipAnswered} />
+                            <Action
+                              label="Attach a verse and mark answered"
+                              icon="book"
+                              onPress={handleAttachAnsweredVerse}
+                            />
+                          </Animated.View>
+                        )}
+                        {/* Task 5 — always-visible 5-color dots on each saved
+                        prayer card (color applies in this view + Rewind). */}
+                        <View style={styles.rhemaInlineColorRow}>
+                          {HIGHLIGHT_COLORS.map((color) => {
+                            const active = point.color === color.id;
+                            return (
+                              <ScalePressable
+                                key={color.key}
+                                style={[
+                                  styles.colorDot,
+                                  { backgroundColor: color.hex },
+                                  active ? styles.colorDotActive : null,
+                                ]}
+                                onPress={() => changePointColor(point, color.id)}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Highlight prayer point ${index + 1} in ${color.englishName}`}
+                              />
+                            );
+                          })}
+                        </View>
+                        {Boolean(answered && point.answered_date) ? (
+                          <Text style={styles.pointAnsweredDate}>
+                            ✓ Answered · {point.answered_date}
+                          </Text>
+                        ) : null}
+                        {hasPointVerse ? (
+                          <ScriptureBox
+                            theme={theme}
+                            styles={styles}
+                            reference={pointVerseRef}
+                            versionLabel={point.verse_version_id ?? ''}
+                            text={pointVerseText}
+                            note={point.verse_note ?? ''}
+                            onNoteChange={(note) => changePointVerseNote(point, note)}
+                            onDetach={() => detachPointVerse(point)}
+                            onChangeVerse={() => setVerseTarget({ kind: 'prayer', pointId: point.id })}
+                          />
+                        ) : (
+                          <ScalePressable
+                            style={styles.attachChipPrompt}
+                            onPress={() => setVerseTarget({ kind: 'prayer', pointId: point.id })}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Add supporting Bible verse to Point ${index + 1}`}
+                          >
+                            <Text numberOfLines={1} style={styles.attachChipPromptText}>
+                              ＋ Attach verse
+                            </Text>
+                          </ScalePressable>
+                        )}
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+            </JournalSection>
+          )}
+          {monthActivity}
+        </ScrollView>
+      </Animated.View>
+
+      {/* Journal archive */}
+      <Overlay visible={rewindOpen} onClose={closeHistory}>
+        <View style={[styles.rewindScreen, { backgroundColor: colors.background }]}>
+          <AppHeader
+            title="History"
+            left={
               <Pressable
-                onPress={() => setRewindOpen(false)}
+                style={kit.tap}
+                onPress={closeHistory}
                 accessibilityRole="button"
                 accessibilityLabel="Close saved days archive"
               >
-                <Text style={styles.rewindClose}>✕</Text>
+                <Glyph name="back" color={theme.primary} size={26} />
               </Pressable>
-            </View>
-          </View>
-
-          {/* Live search over Rhema / Devotion / Worship / Prayer notes */}
-          <View style={styles.rewindSearchRow}>
-            <TextInput
-              style={styles.rewindSearchInput}
-              placeholder="Search past Rhema, devotion, or prayer notes..."
-              placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
-              value={rewindSearch}
-              onChangeText={setRewindSearch}
-              returnKeyType="search"
-            />
-            {Boolean(rewindSearch) ? (
+            }
+            right={
               <Pressable
-                onPress={() => setRewindSearch('')}
+                style={kit.tap}
+                accessibilityLabel="Filter the archive by date"
                 accessibilityRole="button"
-                accessibilityLabel="Clear search"
+                onPress={() => setRewindCalendarOpen(true)}
               >
-                <Text style={styles.rewindSearchClearIcon}>✕</Text>
+                <Glyph name="calendar" size={22} color={rewindDateFilter ? theme.primary : theme.text} />
               </Pressable>
-            ) : null}
-          </View>
-
-          {/* Clean header control bar: Past Journal Days (N) + Expand All / Collapse All */}
-          <View style={styles.rewindControlBar}>
-            <Text style={styles.rewindControlBarLabel}>
-              Past Journal Days ({rewindDateGroups.length})
-            </Text>
-            <View style={styles.rewindControlBarActions}>
-              <ScalePressable
-                style={styles.rewindPillButton}
-                onPress={() => {
-                  setCollapsedRewindDates({});
-                }}
-                accessibilityRole="button"
-                accessibilityLabel="Expand all past days"
-              >
-                <Text style={styles.rewindPillButtonText}>Expand All</Text>
-              </ScalePressable>
-              <ScalePressable
-                style={styles.rewindPillButton}
-                onPress={() => {
-                  const next: Record<string, boolean> = {};
-                  rewindDateGroups.forEach((g) => {
-                    next[g.dateIso] = true;
-                  });
-                  setCollapsedRewindDates(next);
-                }}
-                accessibilityRole="button"
-                accessibilityLabel="Collapse all past days"
-              >
-                <Text style={styles.rewindPillButtonText}>Collapse All</Text>
-              </ScalePressable>
-            </View>
-          </View>
-
-          {/* Single-date calendar filter chip */}
-          {Boolean(rewindDateFilter) ? (
-            <ScalePressable
-              style={styles.rewindFilterChip}
-              onPress={() => setRewindDateFilter(null)}
-              accessibilityRole="button"
-              accessibilityLabel="Clear the date filter"
-            >
-              <Text style={styles.rewindFilterChipText}>
-                Showing only {isoToDate(rewindDateFilter!).getDate()}{' '}
-                {MONTH_ABBRS[isoToDate(rewindDateFilter!).getMonth()]} — tap to clear ✕
-              </Text>
-            </ScalePressable>
-          ) : null}
-
-          {/* Date-grouped archive list with collapsible accordion headers */}
-          <SectionList
-            style={styles.rewindList}
-            contentContainerStyle={styles.rewindListContent}
-            sections={renderedRewindSections}
-            extraData={collapsedRewindDates}
-            keyExtractor={(item) => `${item.kind}-${item.id}`}
-            renderSectionHeader={({ section }) => {
-              const isCollapsed = Boolean(collapsedRewindDates[section.dateIso]);
-              return (
-                <View style={styles.rewindSectionHeader}>
-                  <ScalePressable
-                    style={styles.rewindSectionAccordion}
-                    onPress={() => {
-                      // Default state is expanded: an untouched key (undefined)
-                      // means expanded, first tap collapses it explicitly.
-                      setCollapsedRewindDates((prev) => {
-                        const currentIsCollapsed = prev[section.dateIso] !== undefined ? prev[section.dateIso] : false;
-                        return { ...prev, [section.dateIso]: !currentIsCollapsed };
-                      });
-                    }}
-                    accessibilityRole="button"
-                    accessibilityState={{ expanded: !isCollapsed }}
-                    accessibilityLabel={`${isCollapsed ? 'Expand' : 'Collapse'} ${section.dateLabel}`}
-                  >
-                    <Text style={styles.rewindAccordionChevron}>{isCollapsed ? '▸' : '▾'}</Text>
-                    <Text numberOfLines={1} style={styles.rewindSectionDate}>
-                      {section.dateLabel}
-                    </Text>
-                    <View style={styles.rewindGroupBadge}>
-                      <Text style={styles.rewindGroupBadgeText}>{section.totalCount}</Text>
-                    </View>
-                  </ScalePressable>
-                  <ScalePressable
-                    style={styles.rewindOpenDayButton}
-                    onPress={() => changeDate(section.date)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Open day ${section.dateLabel}`}
-                  >
-                    <Text style={styles.rewindOpenDayText}>Open Day ›</Text>
-                  </ScalePressable>
-                </View>
-              );
-            }}
-            renderItem={({ item, index }) => (
-              <RewindItemCard item={item} index={index} theme={theme} styles={styles} />
-            )}
-            ListEmptyComponent={
-              savedDates.length === 0 ? (
-                <Text style={styles.rewindEmpty}>Your saved days will appear here.</Text>
-              ) : (
-                <Text style={styles.rewindEmpty}>No saved notes match your search.</Text>
-              )
             }
           />
+          <View style={{ flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center' }}>
+            {/* Live search over Rhema / Devotion / Worship / Prayer notes */}
+            <View style={styles.rewindSearchRow}>
+              <TextInput
+                underlineColorAndroid="transparent"
+                style={styles.rewindSearchInput}
+                placeholder="Search journal"
+                placeholderTextColor={theme.textMuted}
+                value={rewindSearch}
+                onChangeText={setRewindSearch}
+                returnKeyType="search"
+              />
+              {Boolean(rewindSearch) ? (
+                <Pressable
+                  onPress={() => setRewindSearch('')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear search"
+                >
+                  <Text style={styles.rewindSearchClearIcon}>✕</Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            {rewindDateGroups.length > 1 && (
+              <View style={styles.rewindControlBar}>
+                <Text numberOfLines={1} adjustsFontSizeToFit style={styles.rewindControlBarLabel}>
+                  {rewindDateGroups.length} days · {rewindItemTotal} entries
+                </Text>
+                <GroupAction
+                  noun="entries"
+                  open={allDaysOpen}
+                  toggle={() => {
+                    if (!allDaysOpen) {
+                      setCollapsedRewindDates({});
+                      return;
+                    }
+                    setCollapsedRewindDates(
+                      Object.fromEntries(rewindDateGroups.map((g) => [g.dateIso, true])),
+                    );
+                  }}
+                />
+              </View>
+            )}
+
+            {/* Single-date calendar filter chip */}
+            {Boolean(rewindDateFilter) ? (
+              <ScalePressable
+                style={styles.rewindFilterChip}
+                onPress={() => setRewindDateFilter(null)}
+                accessibilityRole="button"
+                accessibilityLabel="Clear the date filter"
+              >
+                <View style={kit.row}>
+                  <Text style={styles.rewindFilterChipText}>{formatShortDate(rewindDateFilter!)}</Text>
+                  <Glyph name="close" size={15} color={theme.primary} />
+                </View>
+              </ScalePressable>
+            ) : null}
+
+            {/* Date-grouped archive list with collapsible accordion headers */}
+            <SectionList
+              style={styles.rewindList}
+              contentContainerStyle={[styles.rewindListContent, { paddingBottom: insets.bottom + 28 }]}
+              initialNumToRender={7}
+              maxToRenderPerBatch={6}
+              windowSize={5}
+              CellRendererComponent={MovingCell}
+              sections={renderedRewindSections}
+              extraData={collapsedRewindDates}
+              keyExtractor={(item) => `${item.kind}-${item.id}`}
+              renderSectionHeader={({ section }) => {
+                const isCollapsed = Boolean(collapsedRewindDates[section.dateIso]);
+                return (
+                  <View style={styles.rewindSectionHeader}>
+                    <ScalePressable
+                      style={styles.rewindSectionAccordion}
+                      onPress={() => {
+                        // Default state is expanded: an untouched key (undefined)
+                        // means expanded, first tap collapses it explicitly.
+                        setCollapsedRewindDates((prev) => {
+                          const currentIsCollapsed =
+                            prev[section.dateIso] !== undefined ? prev[section.dateIso] : false;
+                          return { ...prev, [section.dateIso]: !currentIsCollapsed };
+                        });
+                      }}
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded: !isCollapsed }}
+                      accessibilityLabel={`${isCollapsed ? 'Expand' : 'Collapse'} ${section.dateLabel}`}
+                    >
+                      <Chevron open={!isCollapsed} />
+                      <Text numberOfLines={2} style={styles.rewindSectionDate}>
+                        {section.dateLabel}
+                      </Text>
+                      <View style={styles.rewindGroupBadge}>
+                        <Text style={styles.rewindGroupBadgeText}>{section.totalCount}</Text>
+                      </View>
+                    </ScalePressable>
+                    <ScalePressable
+                      style={styles.rewindOpenDayButton}
+                      onPress={() => {
+                        const first = rewindSections.find((group) => group.date === section.date)
+                          ?.data[0];
+                        changeDate(section.date);
+                        if (first) {
+                          setOpenCard(first.section);
+                          if (first.section === 'prayer') setPrayerFilter('all');
+                        }
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open day ${section.dateLabel}`}
+                    >
+                      <Glyph name="next" size={15} color={theme.primary} />
+                    </ScalePressable>
+                  </View>
+                );
+              }}
+              renderItem={({ item }) => <RewindItemCard item={item} theme={theme} styles={styles} />}
+              ListEmptyComponent={
+                historyFailed ? (
+                  <Text style={styles.rewindEmpty}>Couldn’t load history. Reopen to try again.</Text>
+                ) : !history ? (
+                  <ActivityIndicator style={{ marginTop: 36 }} color={theme.primary} />
+                ) : savedDates.length === 0 ? (
+                  <Text style={styles.rewindEmpty}>Your saved days will appear here.</Text>
+                ) : (
+                  <Text style={styles.rewindEmpty}>No saved notes match your search.</Text>
+                )
+              }
+            />
+          </View>
         </View>
-      </Modal>
+      </Overlay>
 
       {/* Calendar filter inside Rewind (does not change the main date) */}
       <PremiumCalendarModal
@@ -1777,7 +1939,7 @@ export default function DailyWalkScreen() {
         }}
         onClose={() => setRewindCalendarOpen(false)}
         markedDates={savedDates}
-        title="Filter Rewind by Date"
+        title="Filter history by date"
       />
 
       {/* Premium calendar selector (month + year picker) */}
@@ -1786,43 +1948,9 @@ export default function DailyWalkScreen() {
         selectedDate={selectedDate}
         onSelectDate={changeDate}
         onClose={() => setCalendarOpen(false)}
-        markedDates={[selectedDate]}
-        title="Daily Walk Date"
+        markedDates={savedDates}
+        title="Journal date"
       />
-
-      {/* Mark-answered intercept: optionally attach a thanksgiving verse */}
-      <Modal
-        visible={answeredPoint !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setAnsweredPoint(null)}
-      >
-        <View style={styles.answeredBackdrop}>
-          <Pressable style={styles.answeredBackdropTouch} onPress={() => setAnsweredPoint(null)} />
-          <View style={styles.answeredCard}>
-            <Text style={styles.answeredTitle}>🙌 Mark Prayer as Answered</Text>
-            <Text style={styles.answeredQuestion}>
-              Would you like to attach a thanksgiving or fulfilled Bible verse to this answered prayer?
-            </Text>
-            <ScalePressable
-              style={styles.answeredAttachButton}
-              onPress={handleAttachAnsweredVerse}
-              accessibilityRole="button"
-              accessibilityLabel="Add a Bible verse and mark the prayer answered"
-            >
-              <Text style={styles.answeredAttachText}>📖 + Add Bible Verse &amp; Mark Answered</Text>
-            </ScalePressable>
-            <ScalePressable
-              style={styles.answeredSkip}
-              onPress={handleSkipAnswered}
-              accessibilityRole="button"
-              accessibilityLabel="Skip the verse and mark the prayer answered"
-            >
-              <Text style={styles.answeredSkipText}>Skip &amp; Mark Answered</Text>
-            </ScalePressable>
-          </View>
-        </View>
-      </Modal>
 
       {/* Universal 4-step verse picker for ALL point attachments */}
       <VersePickerModal
@@ -1835,53 +1963,39 @@ export default function DailyWalkScreen() {
 }
 
 // ---------------------------------------------------------------------------
-// AccordionCard — collapsible section card (single-open behavior upstream)
+// JournalSection — collapsible section card (single-open behavior upstream)
 // ---------------------------------------------------------------------------
 
-function AccordionCard({
+function JournalSection({
   styles,
-  open,
-  onToggle,
   icon,
   title,
   badge,
-  delay,
   children,
 }: {
   styles: ReturnType<typeof makeStyles>;
-  open: boolean;
-  onToggle: () => void;
   icon: React.ReactNode;
   title: string;
   badge: number;
-  delay?: number;
   children: React.ReactNode;
 }) {
   return (
-    <AnimatedCard style={styles.card} delay={delay}>
-      <ScalePressable
-        style={styles.cardHeaderRow}
-        onPress={onToggle}
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        accessibilityLabel={`${open ? 'Collapse' : 'Expand'} ${title}`}
-      >
-        {/* Task 2 — every section icon sits in the same uniform 32x32 rounded
-            badge so the four headers align identically. */}
-        <View style={styles.sectionIconBadge}>{icon}</View>
-        <Text numberOfLines={1} style={styles.cardTitle}>{title}</Text>
-        <View style={styles.cardBadge}>
-          <Text style={styles.cardBadgeText}>{badge}</Text>
-        </View>
-        <Text style={styles.cardChevron}>{open ? '▾' : '›'}</Text>
-      </ScalePressable>
-      {open ? <View style={styles.cardBody}>{children}</View> : null}
-    </AnimatedCard>
+    <View style={{ paddingVertical: 8 }}>
+      <View style={styles.cardHeaderRow}>
+        {icon}
+        <Text style={[styles.cardTitle, { flex: 1 }]}>{title}</Text>
+        {badge > 0 && (
+          <View style={styles.cardBadge}>
+            <Text style={styles.cardBadgeText}>{badge}</Text>
+          </View>
+        )}
+      </View>
+      <View style={styles.cardBody}>{children}</View>
+    </View>
   );
 }
 
-// ---------------------------------------------------------------------------
-// RewindItemCard — one serial-numbered archive row with its section tag and
+// RewindItemCard — one archive row with its section tag and
 // any attached verse (highlight-tinted like the Highlights cards)
 // ---------------------------------------------------------------------------
 
@@ -1902,31 +2016,27 @@ function rewindSectionIcon(section: DailyEntrySection | 'prayer', color: string)
 
 function RewindItemCard({
   item,
-  index,
   theme,
   styles,
 }: {
   item: RewindItem;
-  index: number;
   theme: AppTheme;
   styles: ReturnType<typeof makeStyles>;
 }) {
-  const highlight = item.highlightColor
-    ? getHighlightStyle(item.highlightColor, theme.isDark)
-    : null;
+  const highlight = item.highlightColor ? getHighlightStyle(item.highlightColor, theme.isDark) : null;
   // Task 4 — no empty reflection gap: the body <Text> renders only when the
   // entry actually carries text, so the verse block sits right beneath the
   // badge row when "What God Spoke to Me" was left empty.
-  const hasMainText = Boolean(item.text && String(item.text).trim().length > 0);
+  const hasMainText = item.kind !== 'verse' && Boolean(item.text && String(item.text).trim().length > 0);
   // Task 4 — "Note on this scripture" persisted with the verse renders in a
   // dedicated read-only note box at the bottom of every Rewind card.
   const scriptureNote = item.verseNote ?? '';
   const hasScriptureNote = Boolean(scriptureNote && scriptureNote.trim().length > 0);
   const hasVerseBlock = Boolean(
-    item.verseText
-    && String(item.verseText).trim().length > 0
-    && item.verseRef
-    && String(item.verseRef).trim().length > 0,
+    item.verseText &&
+    String(item.verseText).trim().length > 0 &&
+    item.verseRef &&
+    String(item.verseRef).trim().length > 0,
   );
   const isPrayer = item.kind === 'prayer';
   const answered = isPrayer && item.isAnswered === 1;
@@ -1934,48 +2044,29 @@ function RewindItemCard({
     <View
       style={[
         styles.rewindItem,
-        highlight ? { backgroundColor: highlight.backgroundColor, borderColor: highlight.borderColor } : null,
+        highlight
+          ? { backgroundColor: highlight.backgroundColor, borderColor: highlight.borderColor }
+          : null,
       ]}
     >
       <View style={styles.rewindItemTopRow}>
-        {/* Task 3 — left: index badge + symmetrical section icon + label. */}
         <View style={styles.rewindItemHeaderLeft}>
-          <SerialBadge
-            number={index + 1}
-            color={highlight?.backgroundColor}
-            textColor={highlight?.textColor}
-            borderColor={highlight?.borderColor}
-          />
-          <View style={styles.rewindIconBadge}>{rewindSectionIcon(item.section, theme.primary)}</View>
-          <Text
-            numberOfLines={1}
-            style={[styles.rewindTag, highlight ? { color: highlight.textColor } : null]}
-          >
+          {rewindSectionIcon(item.section, highlight?.textColor ?? theme.primary)}
+          <Text style={[styles.rewindTag, { color: highlight?.textColor ?? theme.primary }]}>
             {item.tag}
           </Text>
         </View>
-        {/* Task 3 — right: Answered / Not Answered status + date pill on
-            prayer cards, always visible at a glance. */}
-        {isPrayer && answered ? (
-          <View style={[styles.rewindStatusPill, styles.rewindStatusAnswered]}>
-            <Text
-              numberOfLines={1}
-              style={[styles.rewindStatusPillText, styles.rewindStatusAnsweredText]}
-            >
-              {`✓ Answered • ${formatShortDate(item.answeredDate ?? item.requestedDate)}`}
-            </Text>
-          </View>
-        ) : null}
-        {isPrayer && !answered ? (
-          <View style={[styles.rewindStatusPill, styles.rewindStatusPending]}>
-            <Text
-              numberOfLines={1}
-              style={[styles.rewindStatusPillText, styles.rewindStatusPendingText]}
-            >
-              {`Not Answered • ${formatShortDate(item.requestedDate)}`}
-            </Text>
-          </View>
-        ) : null}
+        {isPrayer && (
+          <Text
+            style={{
+              fontSize: 13,
+              fontWeight: '500',
+              color: highlight?.textColor ?? (answered ? theme.primary : theme.textMuted),
+            }}
+          >
+            {answered ? 'Answered' : 'Pending'}
+          </Text>
+        )}
       </View>
       {hasMainText ? (
         <Text style={[styles.rewindItemText, highlight ? { color: highlight.textColor } : null]}>
@@ -2008,7 +2099,10 @@ function RewindItemCard({
           the user sees exactly when it was asked and when God answered. */}
       {isPrayer && answered && item.answeredDate ? (
         <View
-          style={[styles.rewindTimelineRow, highlight ? { borderTopColor: highlight.borderColor } : null]}
+          style={[
+            styles.rewindTimelineRow,
+            highlight ? { borderTopColor: highlight.borderColor } : null,
+          ]}
         >
           <Text style={[styles.rewindTimelineText, highlight ? { color: highlight.textColor } : null]}>
             {`Requested: ${formatShortDate(item.requestedDate)}`}
@@ -2075,11 +2169,12 @@ function ScriptureBox({
       ) : null}
       <VerseRows rows={verseRows} rtl={isRtlVerse} />
       <TextInput
+        underlineColorAndroid="transparent"
         style={styles.noteInput}
         value={note}
         onChangeText={onNoteChange}
         placeholder="Note on this scripture..."
-        placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
+        placeholderTextColor={theme.textMuted}
         multiline
       />
       <ScalePressable
@@ -2214,6 +2309,7 @@ function EntrySectionBody({
                   />
                 </Pressable>
                 <TextInput
+                  underlineColorAndroid="transparent"
                   style={[
                     styles.pointInput,
                     highlightStyle ? { color: highlightStyle.textColor } : null,
@@ -2221,7 +2317,7 @@ function EntrySectionBody({
                   value={entry.content}
                   onChangeText={(text) => onEntryContentChange(entry, text)}
                   placeholder={placeholder}
-                  placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
+                  placeholderTextColor={theme.textMuted}
                   multiline
                 />
                 <Pressable
@@ -2256,7 +2352,7 @@ function EntrySectionBody({
                   accessibilityLabel={`Add supporting Bible verse to Point ${index + 1}`}
                 >
                   <Text numberOfLines={1} style={styles.attachChipPromptText}>
-                    📖 + Add supporting Bible verse to Point #{index + 1}
+                    ＋ Attach verse
                   </Text>
                 </ScalePressable>
               )}
@@ -2317,11 +2413,12 @@ function EntrySectionBody({
             rtl={isRtlVersionLabel(verse.version_short_name ?? '')}
           />
           <TextInput
+            underlineColorAndroid="transparent"
             style={styles.noteInput}
             value={verse.note ?? ''}
             onChangeText={(text) => onNoteChange(verse, text)}
             placeholder="Note on this scripture..."
-            placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
+            placeholderTextColor={theme.textMuted}
             multiline
           />
         </View>
@@ -2333,13 +2430,24 @@ function EntrySectionBody({
         <>
           <View style={styles.addRow}>
             <TextInput
-              style={styles.addInput}
+              underlineColorAndroid="transparent"
+              multiline
+              style={[
+                styles.addInput,
+                {
+                  minHeight: 142,
+                  fontSize: 19,
+                  lineHeight: 28,
+                  paddingHorizontal: 0,
+                  borderWidth: 0,
+                  backgroundColor: 'transparent',
+                  textAlignVertical: 'top',
+                },
+              ]}
               placeholder={placeholder}
-              placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
+              placeholderTextColor={theme.textMuted}
               value={newEntryText}
               onChangeText={onNewEntryTextChange}
-              onSubmitEditing={() => onAddEntry(section)}
-              returnKeyType="done"
             />
           </View>
           <View style={styles.composerActionBar}>
@@ -2362,14 +2470,16 @@ function EntrySectionBody({
               })}
             </View>
             <View style={styles.composerActions}>
-              <ScalePressable
-                style={[styles.composerAddButton, newEntryText.trim() ? null : styles.addButtonDisabled]}
-                onPress={() => onAddEntry(section)}
-                accessibilityRole="button"
-                accessibilityLabel="Add new point"
-              >
-                <Text style={styles.composerAddText}>Add</Text>
-              </ScalePressable>
+              {!!newEntryText.trim() && (
+                <ScalePressable
+                  style={styles.composerAddButton}
+                  onPress={() => onAddEntry(section)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Add new point"
+                >
+                  <Text style={styles.composerAddText}>+ New</Text>
+                </ScalePressable>
+              )}
             </View>
           </View>
         </>
@@ -2421,9 +2531,7 @@ function RhemaEntryCard({
   // children while keeping ScriptureBox props strictly typed (string).
   const verseText = entry.verse_text ?? '';
   const verseRef = entry.verse_ref ?? '';
-  const hasVerse = Boolean(
-    verseText.trim().length > 0 && verseRef.trim().length > 0,
-  );
+  const hasVerse = Boolean(verseText.trim().length > 0 && verseRef.trim().length > 0);
 
   // Keep the commit callback mirror current (refs are written in effects,
   // never during render).
@@ -2488,17 +2596,15 @@ function RhemaEntryCard({
             />
           </Pressable>
           <TextInput
-            style={[
-              styles.pointInput,
-              highlightStyle ? { color: highlightStyle.textColor } : null,
-            ]}
+            underlineColorAndroid="transparent"
+            style={[styles.pointInput, highlightStyle ? { color: highlightStyle.textColor } : null]}
             value={reflection}
             onChangeText={(text) => {
               setReflection(text);
               commitSoon(text);
             }}
             placeholder="What God spoke to me..."
-            placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
+            placeholderTextColor={theme.textMuted}
             multiline
           />
           <Pressable
@@ -2559,7 +2665,7 @@ function RhemaEntryCard({
             accessibilityLabel={`Change or add Bible verse to Rhema point ${index + 1}`}
           >
             <Text numberOfLines={1} style={styles.attachChipPromptText}>
-              📖 + Add supporting Bible verse to Rhema #{index + 1}
+              ＋ Attach verse
             </Text>
           </ScalePressable>
         )}
@@ -2578,151 +2684,22 @@ function makeStyles(theme: AppTheme) {
   // Explicit dark/light adaptive input palette — typed text in Prayer Points,
   // Rhema notes and scripture notes is NEVER blacked out in Dark Mode.
   const inputPalette = {
-    color: theme.isDark ? '#F8FAFC' : '#0F172A',
-    backgroundColor: theme.isDark ? '#1E293B' : '#F1F5F9',
-    borderColor: theme.isDark ? '#334155' : '#CBD5E1',
+    color: theme.text,
+    backgroundColor: theme.surfaceMuted,
+    borderColor: theme.border,
     borderWidth: 1,
   };
   return StyleSheet.create({
     screen: { flex: 1 },
-    // Unified header container; rows carry their own 14px horizontal
-    // insets so their edges match the accordion cards below exactly.
-    headerContainer: {
-      width: '100%',
-      marginBottom: 2,
-    },
-    // Row 1: title + date badge on the left (flex 1, gap 10), theme
-    // toggle flush right; no floating center pill.
-    titleRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      marginBottom: 10,
-    },
-    titleMeta: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      flex: 1,
-      minWidth: 0,
-    },
-    titleIconRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-    },
-    headerTitle: {
-      color: theme.text,
-      fontSize: 22,
-      fontWeight: '800',
-      lineHeight: 28,
-      flexShrink: 0,
-    },
-    // Tappable date badge next to the title (no `flex 1` stretch).
-    dateBadge: {
-      flexShrink: 1,
-      minWidth: 0,
-      paddingHorizontal: 12,
-      paddingVertical: 6,
-      borderRadius: 10,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surface,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    dateBadgeText: {
-      color: theme.primary,
-      fontSize: 13,
-      fontWeight: '700',
-      lineHeight: 18,
-      textAlign: 'center',
-    },
-    themeToggle: {
-      width: 38,
-      height: 38,
-      borderRadius: 19,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surfaceMuted,
-      alignItems: 'center',
-      justifyContent: 'center',
-      flexShrink: 0,
-    },
-    // Row 2: Full-Size 50/50 Rewind & Calendar Buttons
-    actionBar: {
-      width: '100%',
-      paddingHorizontal: 14,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 10,
-      height: 44,
-      minHeight: 44,
-      marginTop: 10,
-      marginBottom: 10,
-    },
-    navButtonRewind: {
-      flex: 1,
-      height: 44,
-      minHeight: 44,
-      maxWidth: '48.5%',
-      borderRadius: 13,
-      backgroundColor: theme.primary,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 8,
-      paddingHorizontal: 14,
-      flexShrink: 0,
-    },
-    navButtonRewindText: {
-      color: '#FFFFFF',
-      fontSize: 15,
-      fontWeight: '800',
-      includeFontPadding: false,
-      flexShrink: 0,
-    },
-    navButtonCalendar: {
-      flex: 1,
-      height: 44,
-      minHeight: 44,
-      maxWidth: '48.5%',
-      borderRadius: 13,
-      borderWidth: 1.5,
-      borderColor: theme.primary,
-      backgroundColor: theme.surface,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 8,
-      paddingHorizontal: 14,
-      flexShrink: 0,
-    },
-    navButtonCalendarText: {
-      color: theme.primary,
-      fontSize: 15,
-      fontWeight: '800',
-      includeFontPadding: false,
-      flexShrink: 0,
-    },
-    // Row 3: Sleek Week Switcher Bar Using Vector Chevron Icons
     weekSwitcher: {
-      height: 42,
-      minHeight: 42,
-      marginBottom: 8,
+      minHeight: 46,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      backgroundColor: theme.surface,
-      borderRadius: 11,
-      paddingHorizontal: 6,
-      borderWidth: 1,
-      borderColor: theme.border,
     },
     weekSwitcherArrow: {
       width: 44,
-      height: 34,
+      height: 44,
       borderRadius: 8,
       alignItems: 'center',
       justifyContent: 'center',
@@ -2733,7 +2710,7 @@ function makeStyles(theme: AppTheme) {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      gap: 8,
+      gap: 1,
     },
     weekSwitcherLabel: {
       color: theme.text,
@@ -2748,7 +2725,7 @@ function makeStyles(theme: AppTheme) {
       paddingVertical: 4,
     },
     todayPillText: {
-      color: '#FFFFFF',
+      color: theme.primaryForeground,
       fontSize: 11.5,
       fontWeight: '800',
     },
@@ -2757,23 +2734,18 @@ function makeStyles(theme: AppTheme) {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      height: 64,
-      minHeight: 64,
-      marginBottom: 14,
+      minHeight: 56,
+      marginBottom: 10,
     },
     dayCard: {
-      height: 62,
-      minHeight: 62,
-      borderRadius: 12,
+      minHeight: 54,
+      borderRadius: 18,
       alignItems: 'center',
       justifyContent: 'center',
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surfaceMuted,
+      backgroundColor: theme.surface,
     },
     dayCardActive: {
-      backgroundColor: theme.primary,
-      borderColor: theme.primary,
+      backgroundColor: tones(theme.isDark).violet,
     },
     dayCardDisabled: { opacity: 0.3 },
     dayCardWeekday: {
@@ -2795,7 +2767,8 @@ function makeStyles(theme: AppTheme) {
     // FIX 5 — accordion cards share the exact 14px left/right edges as the
     // header rows and the 7-day strip.
     cards: {
-      paddingHorizontal: 14,
+      paddingHorizontal: 20,
+      paddingTop: 12,
       paddingBottom: 28,
       gap: 10,
     },
@@ -2826,7 +2799,8 @@ function makeStyles(theme: AppTheme) {
     cardTitle: {
       flex: 1,
       color: theme.text,
-      fontSize: 15,
+      fontSize: 20,
+      letterSpacing: -0.45,
       fontWeight: '700',
     },
     cardBadge: {
@@ -2842,7 +2816,7 @@ function makeStyles(theme: AppTheme) {
     },
     cardBadgeText: { color: theme.textMuted, fontSize: 11, fontWeight: '800' },
     cardChevron: { color: theme.textMuted, fontSize: 15, fontWeight: '700' },
-    cardBody: { gap: 10, marginTop: 10 },
+    cardBody: { gap: 14, marginTop: 4 },
     colorRow: { flexDirection: 'row', gap: 10 },
     colorDot: {
       width: 26,
@@ -2854,11 +2828,9 @@ function makeStyles(theme: AppTheme) {
     colorDotActive: { borderWidth: 2, borderColor: theme.text },
     pointStack: { gap: 4 },
     pointBlock: {
-      borderRadius: 12,
-      borderWidth: 1,
+      borderBottomWidth: StyleSheet.hairlineWidth,
       borderColor: theme.border,
-      backgroundColor: theme.surfaceMuted,
-      padding: 8,
+      paddingVertical: 12,
       gap: 8,
     },
     pointBlockAnswered: { opacity: 0.85 },
@@ -2884,46 +2856,25 @@ function makeStyles(theme: AppTheme) {
     // THE aligned multiline textbox (all inputs share this recipe).
     pointInput: {
       flex: 1,
-      minHeight: 68,
+      minHeight: 54,
       textAlignVertical: 'top',
-      lineHeight: 22,
-      fontSize: 15,
-      borderRadius: 10,
-      borderWidth: inputPalette.borderWidth,
-      borderColor: inputPalette.borderColor,
-      backgroundColor: inputPalette.backgroundColor,
-      color: inputPalette.color,
-      paddingHorizontal: 14,
-      paddingVertical: 12,
+      lineHeight: 24,
+      fontSize: 16,
+      backgroundColor: 'transparent',
+      color: theme.text,
+      paddingHorizontal: 4,
+      paddingVertical: 7,
     },
     pointRemove: { padding: 6, marginTop: 4 },
     pointRemoveIcon: { color: theme.textMuted, fontSize: 13, fontWeight: '600' },
-    attachChipPrompt: {
-      alignSelf: 'flex-start',
-      borderRadius: 999,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surface,
-      paddingHorizontal: 14,
-      paddingVertical: 8,
-    },
-    attachChipPromptText: {
-      color: theme.primary,
-      fontSize: 13,
-      fontWeight: '600',
-      lineHeight: 22,
-    },
+    attachChipPrompt: { alignSelf: 'flex-start', minHeight: 42, justifyContent: 'center' },
+    attachChipPromptText: { fontSize: 16, fontWeight: '500', color: theme.primary },
     attachChip: {
       alignSelf: 'flex-start',
       flexDirection: 'row',
+      minHeight: 44,
       alignItems: 'center',
-      gap: 5,
-      borderRadius: 999,
-      borderWidth: 1,
-      borderColor: theme.primary,
-      backgroundColor: theme.surface,
-      paddingHorizontal: 14,
-      paddingVertical: 8,
+      gap: 6,
     },
     attachChipText: {
       color: theme.primary,
@@ -3001,7 +2952,7 @@ function makeStyles(theme: AppTheme) {
       fontWeight: '700',
       lineHeight: 22,
     },
-    // Rhema composer — "1. Select Word of God" + "2. What God Spoke to Me"
+    // Rhema composer — "Choose scripture" + "2. What God Spoke to Me"
     // always visible together, with the five highlight dots, the subtle
     // auto-save chip and the "+ New Rhema" pill in one bottom row.
     rhemaComposer: { gap: 10 },
@@ -3015,6 +2966,9 @@ function makeStyles(theme: AppTheme) {
     // Task 5 — unified bottom action/color bar for ALL section composers:
     // the 5 highlight dots left, the auto-save status + Add button right.
     composerActionBar: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderColor: theme.border,
+      paddingTop: 16,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
@@ -3023,14 +2977,15 @@ function makeStyles(theme: AppTheme) {
       width: '100%',
     },
     composerDots: {
+      minHeight: 44,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
+      gap: 7,
       flexShrink: 0,
     },
     composerColorDot: {
-      width: 28,
-      height: 28,
+      width: 25,
+      height: 25,
       borderRadius: 14,
       borderWidth: 1,
       borderColor: theme.border,
@@ -3043,9 +2998,9 @@ function makeStyles(theme: AppTheme) {
       flex: 1,
     },
     composerAddButton: {
-      paddingHorizontal: 14,
-      height: 34,
-      borderRadius: 17,
+      paddingHorizontal: 10,
+      height: 44,
+      borderRadius: 22,
       backgroundColor: theme.primary,
       alignItems: 'center',
       justifyContent: 'center',
@@ -3054,16 +3009,8 @@ function makeStyles(theme: AppTheme) {
     composerAddText: {
       fontSize: 13,
       fontWeight: '800',
-      color: '#FFFFFF',
+      color: theme.primaryForeground,
       includeFontPadding: false,
-    },
-    rhemaAutoSavedText: {
-      fontSize: 12,
-      fontWeight: '700',
-      color: theme.primary,
-      includeFontPadding: false,
-      flexShrink: 0,
-      paddingHorizontal: 4,
     },
     addRow: { flexDirection: 'row', gap: 8 },
     addInput: {
@@ -3112,67 +3059,8 @@ function makeStyles(theme: AppTheme) {
       lineHeight: 16,
     },
     pointAnsweredDate: { color: theme.primary, fontSize: 12, fontWeight: '600' },
-    // Rewind Past Days archive (Highlights-style full screen)
+    // History archive (Highlights-style full screen)
     rewindScreen: { flex: 1 },
-    rewindHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 10,
-      paddingHorizontal: 16,
-      backgroundColor: theme.surface,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: theme.border,
-    },
-    rewindHeaderTitleWrap: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      flexShrink: 1,
-    },
-    rewindTitle: {
-      color: theme.text,
-      fontSize: 19,
-      fontWeight: '800',
-      flexShrink: 1,
-    },
-    rewindCountBadge: {
-      minWidth: 22,
-      height: 22,
-      borderRadius: 999,
-      backgroundColor: theme.primary,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 6,
-    },
-    rewindCountText: { color: theme.primaryForeground, fontSize: 11, fontWeight: '800' },
-    rewindHeaderActions: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      flexShrink: 0,
-    },
-    rewindCalendarButton: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 5,
-      borderRadius: 999,
-      borderWidth: 1,
-      borderColor: theme.primary,
-      backgroundColor: theme.surfaceMuted,
-      paddingHorizontal: 12,
-      paddingVertical: 7,
-    },
-    rewindCalendarButtonActive: { backgroundColor: theme.primary },
-    rewindCalendarButtonGlyph: { fontSize: 13, lineHeight: 18 },
-    rewindCalendarButtonText: {
-      color: theme.primary,
-      fontSize: 13,
-      fontWeight: '700',
-      lineHeight: 20,
-    },
-    rewindCalendarButtonTextActive: { color: theme.primaryForeground },
-    rewindClose: { color: theme.textMuted, fontSize: 18, fontWeight: '700', padding: 4 },
     rewindSearchRow: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -3198,34 +3086,16 @@ function makeStyles(theme: AppTheme) {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      paddingHorizontal: 16,
-      paddingTop: 8,
-      paddingBottom: 8,
+      paddingHorizontal: 18,
+      gap: 10,
+      minHeight: 44,
     },
     rewindControlBarLabel: {
+      flex: 1,
       color: theme.textMuted,
-      fontSize: 12,
-      fontWeight: '700',
-      textTransform: 'uppercase',
-      letterSpacing: 0.5,
-    },
-    rewindControlBarActions: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-    },
-    rewindPillButton: {
-      borderRadius: 999,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surfaceMuted,
-      paddingHorizontal: 12,
-      paddingVertical: 5,
-    },
-    rewindPillButtonText: {
-      color: theme.primary,
-      fontSize: 12,
-      fontWeight: '700',
+      fontSize: 16,
+      fontWeight: '600',
+      includeFontPadding: false,
     },
     rewindFilterChip: {
       alignSelf: 'flex-start',
@@ -3245,8 +3115,9 @@ function makeStyles(theme: AppTheme) {
       lineHeight: 18,
     },
     rewindList: { flex: 1 },
-    rewindListContent: { padding: 16, paddingBottom: 40 },
+    rewindListContent: { paddingHorizontal: 18, paddingBottom: 40 },
     rewindSectionHeader: {
+      backgroundColor: theme.background,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
@@ -3254,19 +3125,14 @@ function makeStyles(theme: AppTheme) {
       paddingVertical: 8,
     },
     rewindSectionAccordion: {
+      minHeight: 44,
       flex: 1,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
       paddingVertical: 4,
     },
-    rewindAccordionChevron: {
-      color: theme.primary,
-      fontSize: 14,
-      fontWeight: '800',
-      width: 14,
-    },
-    rewindSectionDate: { flexShrink: 1, color: theme.text, fontSize: 15, fontWeight: '800' },
+    rewindSectionDate: { flexShrink: 1, color: theme.text, fontSize: 19, fontWeight: '600' },
     rewindGroupBadge: {
       minWidth: 20,
       height: 20,
@@ -3284,19 +3150,18 @@ function makeStyles(theme: AppTheme) {
       fontWeight: '700',
     },
     rewindOpenDayButton: {
-      borderRadius: 999,
-      borderWidth: 1,
-      borderColor: theme.primary,
-      paddingHorizontal: 12,
-      paddingVertical: 6,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'flex-end',
+      minWidth: 58,
+      minHeight: 44,
+      gap: 3,
     },
-    rewindOpenDayText: { color: theme.primary, fontSize: 12, fontWeight: '700' },
     rewindItem: {
-      borderRadius: 12,
-      borderWidth: 1,
+      borderBottomWidth: StyleSheet.hairlineWidth,
       borderColor: theme.border,
-      backgroundColor: theme.surface,
-      padding: 10,
+      paddingVertical: 14,
+      paddingHorizontal: 4,
       marginBottom: 8,
     },
     // Task 3 — space-between header: index badge + icon + label on the left,
@@ -3314,43 +3179,13 @@ function makeStyles(theme: AppTheme) {
       gap: 8,
       flexShrink: 1,
     },
-    // Task 2 — compact 26x26 rounded icon badge beside each Rewind serial
-    // badge (same tint as the section headers), replacing raw emoji tags.
-    rewindIconBadge: {
-      width: 26,
-      height: 26,
-      borderRadius: 8,
-      backgroundColor: theme.primary + '18',
-      alignItems: 'center',
-      justifyContent: 'center',
-      flexShrink: 0,
-    },
-    rewindTag: { color: theme.textMuted, fontSize: 12, fontWeight: '700', flexShrink: 1 },
-    rewindItemText: { color: theme.text, fontSize: 14, lineHeight: 21 },
+    rewindTag: { color: theme.textMuted, fontSize: 14, fontWeight: '700', flexShrink: 1 },
+    rewindItemText: { color: theme.text, fontSize: 17, lineHeight: 26 },
     // Task 4 — verse block inside a Rewind card: sits directly beneath the
     // badge row (marginTop 0) when the reflection text itself is empty so no
     // hollow gap is left where "What God Spoke to Me" was never written.
     rewindVerseBox: { gap: 6, marginTop: 8 },
     rewindVerseBoxFirst: { marginTop: 0 },
-    // Task 3 — status pill (Answered = emerald, Not Answered = amber).
-    rewindStatusPill: {
-      flexShrink: 1,
-      paddingHorizontal: 10,
-      paddingVertical: 4,
-      borderRadius: 12,
-      borderWidth: 1,
-    },
-    rewindStatusAnswered: {
-      backgroundColor: theme.isDark ? 'rgba(16, 185, 129, 0.22)' : 'rgba(16, 185, 129, 0.16)',
-      borderColor: '#10B981',
-    },
-    rewindStatusPending: {
-      backgroundColor: theme.isDark ? 'rgba(245, 158, 11, 0.20)' : 'rgba(245, 158, 11, 0.14)',
-      borderColor: '#F59E0B',
-    },
-    rewindStatusPillText: { fontSize: 11.5, fontWeight: '800' },
-    rewindStatusAnsweredText: { color: theme.isDark ? '#34D399' : '#059669' },
-    rewindStatusPendingText: { color: theme.isDark ? '#FBBF24' : '#D97706' },
     // Task 3 — subtle requested/answered timeline under answered prayers.
     rewindTimelineRow: {
       marginTop: 8,
@@ -3417,72 +3252,5 @@ function makeStyles(theme: AppTheme) {
       lineHeight: 16,
     },
     // Mark-answered intercept modal (attach thanksgiving verse or skip)
-    answeredBackdrop: {
-      flex: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 28,
-      backgroundColor: 'rgba(15, 23, 42, 0.55)',
-    },
-    answeredBackdropTouch: {
-      position: 'absolute',
-      top: 0,
-      right: 0,
-      bottom: 0,
-      left: 0,
-    },
-    answeredCard: {
-      width: '100%',
-      maxWidth: 420,
-      borderRadius: 16,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surface,
-      padding: 18,
-      gap: 12,
-    },
-    answeredTitle: {
-      color: theme.text,
-      fontSize: 16,
-      fontWeight: '800',
-      lineHeight: 22,
-    },
-    answeredQuestion: {
-      color: theme.textMuted,
-      fontSize: 13,
-      lineHeight: 20,
-    },
-    answeredAttachButton: {
-      minHeight: 44,
-      borderRadius: 12,
-      backgroundColor: theme.primary,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 14,
-      paddingVertical: 10,
-    },
-    answeredAttachText: {
-      color: theme.primaryForeground,
-      fontSize: 14,
-      fontWeight: '700',
-      lineHeight: 20,
-    },
-    answeredSkip: {
-      minHeight: 44,
-      borderRadius: 12,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surfaceMuted,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 14,
-      paddingVertical: 10,
-    },
-    answeredSkipText: {
-      color: theme.primary,
-      fontSize: 14,
-      fontWeight: '700',
-      lineHeight: 20,
-    },
   });
 }

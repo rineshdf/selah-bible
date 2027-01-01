@@ -1,3 +1,4 @@
+import Overlay from './Overlay';
 /**
  * Universal 4-step verse picker (Step 4).
  *
@@ -16,7 +17,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -115,16 +115,9 @@ export default function VersePickerModal({
   onInsert,
   onClose,
 }: VersePickerModalProps) {
-  return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      statusBarTranslucent={true}
-      onRequestClose={onClose}
-    >
-      {visible ? <VersePickerBody onInsert={onInsert} onClose={onClose} /> : null}
-    </Modal>
-  );
+  return <Overlay visible={visible} onClose={onClose}>
+  <VersePickerBody onInsert={onInsert} onClose={onClose}/>
+  </Overlay>
 }
 
 /**
@@ -591,10 +584,10 @@ function VersePickerBody({
       {stage === 'version' ? (
         <>
           <View style={styles.searchBar}>
-            <TextInput
+            <TextInput underlineColorAndroid="transparent"
               style={styles.searchInput}
               placeholder="Search Bible versions…"
-              placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
+              placeholderTextColor={theme.textMuted}
               value={versionQuery}
               onChangeText={setVersionQuery}
               autoCorrect={false}
@@ -681,10 +674,10 @@ function VersePickerBody({
       {stage === 'books' ? (
         <>
           <View style={styles.searchBar}>
-            <TextInput
+            <TextInput underlineColorAndroid="transparent"
               style={styles.searchInput}
               placeholder="Search books…"
-              placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
+              placeholderTextColor={theme.textMuted}
               value={bookQuery}
               onChangeText={setBookQuery}
               autoCorrect={false}
@@ -746,7 +739,7 @@ function VersePickerBody({
       {stage === 'chapters' && selectedBook ? (
         <ScrollView contentContainerStyle={styles.listContent}>
           <View style={styles.chapterGrid}>
-            {Array.from({ length: selectedBookChapterCount }, (_, index) => index + 1).map(
+            {(selectedBookManifest?.availableChapters ?? Array.from({ length: selectedBookChapterCount }, (_, index) => index + 1)).map(
               (chapter) => (
                 <ScalePressable
                   key={chapter}
@@ -820,10 +813,10 @@ function VersePickerBody({
                     >
                       {previewText}
                     </Text>
-                    <TextInput
+                    <TextInput underlineColorAndroid="transparent"
                       style={styles.noteInput}
                       placeholder="Quick sub-note (optional)…"
-                      placeholderTextColor={theme.isDark ? '#94A3B8' : '#64748B'}
+                      placeholderTextColor={theme.textMuted}
                       value={note}
                       onChangeText={setNote}
                       multiline
@@ -925,8 +918,8 @@ function makeStyles(theme: AppTheme) {
       height: 42,
       borderRadius: 12,
       borderWidth: 1,
-      borderColor: theme.isDark ? '#334155' : '#CBD5E1',
-      backgroundColor: theme.isDark ? '#1E293B' : '#F1F5F9',
+      borderColor: theme.border,
+      backgroundColor: theme.surfaceMuted,
       flexDirection: 'row',
       alignItems: 'center',
       paddingHorizontal: 14,
@@ -934,7 +927,7 @@ function makeStyles(theme: AppTheme) {
     searchInput: {
       flex: 1,
       height: 44,
-      color: theme.isDark ? '#F8FAFC' : '#0F172A',
+      color: theme.text,
       fontSize: 14,
       textAlign: 'center',
     },
@@ -1024,20 +1017,20 @@ function makeStyles(theme: AppTheme) {
     // Rounded squircle 5-column chapter tiles (unified with Home & Progress)
     chapterCell: {
       borderWidth: 1.5,
-      borderColor: theme.isDark ? '#283548' : '#E2E8F0',
-      backgroundColor: theme.isDark ? '#172033' : '#F1F5F9',
+      borderColor: theme.border,
+      backgroundColor: theme.surfaceMuted,
       alignItems: 'center',
       justifyContent: 'center',
       borderRadius: 14,
     },
-    chapterCellActive: { backgroundColor: '#10B981', borderColor: '#10B981' },
+    chapterCellActive: { backgroundColor: theme.primary, borderColor: theme.primary },
     chapterCellText: {
       color: theme.text,
       fontSize: 16,
       fontWeight: '700',
       fontVariant: ['tabular-nums'],
     },
-    chapterCellTextActive: { color: '#FFFFFF', fontWeight: '800' },
+    chapterCellTextActive: { color: theme.primaryForeground, fontWeight: '800' },
     verseRow: {
       paddingVertical: 8,
       paddingHorizontal: 8,
@@ -1067,9 +1060,9 @@ function makeStyles(theme: AppTheme) {
       minHeight: 40,
       borderRadius: 8,
       borderWidth: 1,
-      borderColor: theme.isDark ? '#334155' : '#CBD5E1',
-      backgroundColor: theme.isDark ? '#1E293B' : '#F1F5F9',
-      color: theme.isDark ? '#F8FAFC' : '#0F172A',
+      borderColor: theme.border,
+      backgroundColor: theme.surfaceMuted,
+      color: theme.text,
       paddingHorizontal: 10,
       paddingVertical: 8,
       fontSize: 13,
