@@ -4,37 +4,74 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-6.0-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![SQLite](https://img.shields.io/badge/SQLite-expo--sqlite-003B57?style=for-the-badge&logo=sqlite&logoColor=white)](https://docs.expo.dev/versions/latest/sdk/sqlite/)
 [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20iOS-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://reactnative.dev)
-[![Release v1.1.1](https://img.shields.io/badge/Release-v1.1.1-6D28D9?style=for-the-badge&logo=github&logoColor=white)](../../releases/tag/v1.1.1)
+[![Release v2.0.0](https://img.shields.io/badge/Release-v2.0.0-6D28D9?style=for-the-badge&logo=github&logoColor=white)](https://github.com/rineshdf/selah-bible/releases/tag/v2.0.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
 
-> **Offline-first, zero-latency multilingual Bible reader, sermon notebook, daily devotion journal, and reading progress tracker built with React Native & Expo.**
+Read Scripture, track reading in a paper Bible, and keep notes and prayers together. Tamil BSI works offline from the first launch. Add other editions from Library.
+
+## Install Selah Bible 2.0
+
+> [!IMPORTANT]
+> **Upgrading from Android v1? Save an external backup before uninstalling.** Version 2 uses a new private signing key. Android requires a one-time reinstall. Uninstalling can erase your entries and any backups still inside Selah.
+
+1. In v1.1.1 open **Library → Backup → Save Backup to Device**.
+2. Copy the dated JSON file to Downloads, a PC or your own private storage. If a share sheet opens, save a copy from there. Verify the copy opens and contains your entries. Keep your installed app until you have this copy.
+3. Uninstall v1 and install the v2 APK. First-time users can install it directly.
+4. Open **Library → My Bibles → Backups → Restore**. Choose the JSON, check the counts, then confirm. Check your entries and download any extra translations again.
+
+| Device | File | Installation |
+| --- | --- | --- |
+| Android phones and tablets | [Signed APK](https://github.com/rineshdf/selah-bible/releases/download/v2.0.0/Selah-Bible-v2.0.0.apk) | Open the APK on Android and follow the installation prompt. |
+| iPhone and iPad | [Unsigned device IPA](https://github.com/rineshdf/selah-bible/releases/download/v2.0.0/Selah-Bible-v2.0.0-ios-unsigned.ipa) | Requires Apple signing before installation. |
+
+Android release signing certificate (SHA-256) for version 2 and later
+
+`43D174196FDDC47D9897FAD2BAB9BEF8FFCA5FF885EFFAC8BC81D19A0DDF444C`
+
+[Release notes and SHA-256 checksums](https://github.com/rineshdf/selah-bible/releases/tag/v2.0.0)
+
+### Free iOS testing
+
+Each tester signs their own copy. On Windows, follow the [AltStore Classic setup guide](https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows). Transfer the IPA to Files on the iPhone or iPad. In AltStore, use **My Apps → +** to select it. [Refresh it within seven days](https://faq.altstore.io/altstore-classic/your-altstore) when using a free account. Keep a separate backup before reinstalling.
+
+On a Mac, developers can build the project in Xcode with a free [Personal Team](https://developer.apple.com/help/account/basics/about-your-developer-account/). Public App Store distribution requires Apple Developer Program membership. No Apple credentials belong in this repository.
+
+## Quick guide
+
+| I want to… | Where to go |
+| --- | --- |
+| Read a specific verse | Tap the book name in **Read** and enter `John 3:16`, or choose the book, chapter and verse. Tap the version at the top to change translations. Swipe sideways for the next or previous chapter. **Aa** opens text size and appearance. |
+| Track reading in my paper Bible | Open **Progress** and tap the rings. Pick a book, select chapters, then tap **Mark read**. For a range, choose its first and last chapters. Tap a day in the weekly strip or the date beside **Log a reading** to backdate it. |
+| See what I’ve finished | The pink ring tracks the whole edition, lime tracks the Old Testament and cyan tracks the New Testament. The rings include partial readings. The chapter count includes completed chapters only. Progress follows the same book and chapter across translations. A partial edition shows its own available chapters. |
+| Write a reflection or prayer | Choose a day and section in **Journal**. Type to save locally. **+ New** starts another entry. Tap the monthly strip for a calendar or **History** to search previous days. |
+| Take sermon notes | Tap **Notes → New note**. Your first point is ready to type. The title, preacher, date and points save as you edit. |
+| Save a verse | Tap verses to select them. Blue numbers show the selection. Pick a color to save or **Cancel** to clear the selection. To erase a highlight, select it and tap **Remove**. |
+| Read in another language | Open **Library → Discover** or search by language in its own script. Download the edition, then select it in **My Bibles**. Use **Storage** for coverage, repair and space used. |
+| Move to another device | Use **Library → My Bibles → Backups** and save a copy outside the app before uninstalling or changing phones. Keep the original until you’ve verified the restored notes. |
+
+### Bible coverage
+
+The curated set has 42 editions across 27 languages, including the bundled Tamil BSI. The other editions download on demand. Two Hebrew editions are Old Testament only and the Greek Textus Receptus and Sanskrit in Tamil script are New Testament only. The online catalog may offer additional partial translations. When only the book list is available, uncached chapters need a connection.
+
+Sources include [GetBible](https://api.getbible.net/v2/translations.json) and the [HelloAO translation catalog](https://bible.helloao.org/api/available_translations.json). Each translation retains its own license. The app’s license covers the code.
+
+### Run the preview locally
+
+Use Node 24 and the locked dependencies. In the project directory run `npm ci`, then `npx expo start --go --lan`. Connect the phone to the same Wi-Fi and scan the printed code in a compatible Expo Go. Expo Go uses separate storage from the installed APK. Use test entries for the preview.
+
+Run `npx tsc --noEmit`, `npx expo lint` and `node scripts/check-reader.cjs`. The reader test uses in-memory SQLite, the bundled Bible and a sparse fixture. Pass additional downloaded JSON file paths as arguments to check their chapters offline.
 
 ---
 
-## 📲 Download Release APK
+## Reading and notes
 
-Get the latest standalone Android APK directly from GitHub Releases:
+### 1. Library
 
-📦 **[Download Selah-Bible-v1.1.1.apk](../../releases/download/v1.1.1/Selah-Bible-v1.1.1.apk)** — [all releases](../../releases)
-
-*Simply download the APK to your Android device, tap to install, and enjoy a completely offline, ad-free spiritual study experience.*
-
-> **Tip:** enable on-device file sharing and the APK's backups become visible over USB — `Selah Bible` appears in Finder/iTunes (iOS) and all app data lives inside the `SelahBible/` app folder (Android).
-
----
-
-## ✨ Key Features
-
-### 1. Offline-First Multilingual Bible Library
-- **Pre-installed Tamil BSI**: Ships with the complete, unabridged 66-book Tamil Bible Society of India (BSI) text (1,189 chapters, 31,102 verses) ready out of the box with zero internet required.
-- **1,000+ Downloadable Translations**: Download high-quality public domain and open-access Bibles in hundreds of languages via `bible.helloao.org`, `godlytalias`, `thiagobodruk`, and `getbible`.
-- **Canonical 1–66 USFM Mapping**: Every translation is dynamically normalized to standard book IDs, preserving localized book titles and Old / New Testament divisions.
-- **Instant Version Switching**: Compare verses across translations with zero reload delay.
+**My Bibles** shows installed editions. **Discover** groups available editions by language. Search using a version name, short code or language. A check marks the active Bible.
 
 ### 2. High-Contrast Verse Highlighting & Context Reader
-- **5 Adaptive Highlight Palettes**: Soft, accessible pastel shades designed for readability in both light and dark themes (Warm Sand, Sage Green, Soft Sky, Dusty Rose, Muted Lavender).
-- **Interactive Full-Chapter Modal**: Tap any verse to open the full chapter context modal with automatic smooth scrolling to the target verse.
-- **Color Filtering & Sorting**: Filter your highlighted verses by date or color tag.
+- The blue number marks a temporary selection. Highlighted text stays colored when you leave the reader. A check means you marked that verse read.
+- In **Saved**, tap **Read** to view the verse or use the arrows to browse your saved verses. **Full chapter** opens the surrounding text. **Verse only** returns to the saved text.
 
 ### 3. Daily Walk Spiritual Journal
 - **Structured Sections**:
@@ -43,126 +80,31 @@ Get the latest standalone Android APK directly from GitHub Releases:
   - *Prayer & Worship*: Dedicated space for worship notes, thanksgiving, and communion.
   - *Prayer Points*: Interactive prayer requests with answered checkboxes, dates, and linked thanksgiving scriptures.
 - **7-Day Week Strip & Calendar Modal**: Seamless day-by-day navigation with an inline `↺ Today` jump button.
-- **Collapsible Rewind Past Days**: Full-text instant search across all your historic journal entries, verses, and prayer notes.
+- Search **History** for past entries, verses or prayers. Tap the arrow next to a date to open the matching section.
 
 ### 4. Preached Messages Notebook
 - **Structured Sermon Notes**: Organize message notes with serial-numbered blocks, headings, bullet lists, and reflection points.
 - **Inline Multi-Version Scripture Cards**: Attach scripture citations directly into message blocks across any installed Bible translation.
 - **Preacher & Date Metadata**: Filter and find past sermons quickly by speaker, topic, or date.
 
-### 5. Real-Time Reading Progress Tracker
-- **Canonical Book & Chapter Tracking**: Mark chapters or individual verses as read directly from the reader or progress grid.
-- **Dynamic OT / NT Completion**: Live visual progress bars showing your Old Testament, New Testament, and whole-Bible completion percentages.
-- **Verse-Aware Chapter Grids**: Instant 0ms optimistic chapter toggles powered by synchronous SQLite indexing.
+### 5. Progress
 
-### 6. One-Tap Backup & Restore
-- **Organized JSON Backups**: Full journal exports saved to `SelahBible/backups/<YYYY-MM-DD>/` inside the app sandbox, plus a public copy in the app-owned media folder `Android/media/com.rinesh.selahbible/Backups/<YYYY-MM-DD>/` — visible in any file manager, no permissions prompt needed.
-- **RESTful Backup Catalog**: The Backup & Restore sheet lists every saved backup on device with exact paths, sizes and timestamps.
-- **4-Stage Sandbox-Safe Reader**: Reliable restore pipeline (`fetch(uri)` → `XMLHttpRequest` → `StorageAccessFramework` → `FileSystem`) that overcomes Android SAF and content URI sandbox restrictions.
-- **Zero Data Lock-in**: Your data belongs to you—export, backup, and restore anytime.
+Track whole chapters or individual verses. The rings include partial readings. Use the calendar to log earlier readings, including time spent with a paper Bible.
+
+### 6. Backup and restore
+
+- Open **Library → My Bibles → Backups**. **Back up now** saves notes, journal, highlights and reading progress. Share the file to keep a copy outside the app.
+- Tap a saved copy or **Restore** to review the counts before confirming. Restoring replaces the current data, including categories with zero entries. Selah makes a recovery copy first. Downloaded Bible files stay on the device.
 
 ---
 
-## 🏗️ Architecture & Directory Structure
+## Build from source
 
-```text
-selah-bible/
-├── android/                   # Native Android project (continuous native generation)
-├── assets/                    # Icons, adaptive icons, splashes & bundled Bible database
-│   ├── bibles/
-│   │   └── tamil_bsi.json     # Bundled 66-book Tamil BSI Bible
-│   ├── images/
-│   │   └── selah-bible-icon.svg
-│   ├── android-icon-*.png
-│   └── icon.png
-├── src/
-│   ├── app/                   # Expo Router navigators and screen routes
-│   │   ├── _layout.tsx        # Root navigator & ThemeProvider
-│   │   └── (tabs)/
-│   │       ├── index.tsx      # Tab 1: Bible Reader & Verse Viewer
-│   │       ├── highlights.tsx # Tab 2: Verse Highlights Manager
-│   │       ├── messages.tsx   # Tab 3: Preached Messages Notebook
-│   │       ├── daily-walk.tsx # Tab 4: Daily Walk Spiritual Journal
-│   │       ├── progress.tsx   # Tab 5: 66-Book Reading Progress Tracker
-│   │       └── bibles.tsx     # Tab 6: Bible Library, Downloader & Backups
-│   ├── components/            # Reusable UI components
-│   │   ├── AppHeader.tsx      # Universal top navigation bar
-│   │   ├── ScalePressable.tsx # Smooth-touch micro-interaction wrapper
-│   │   └── SvgIcons.tsx       # Vector icon collection
-│   ├── constants/             # App themes, colors & Bible book metadata
-│   │   ├── books.ts           # 66 Bible books with multilingual name mappings
-│   │   ├── colors.ts          # Minimal 5-color highlight palette & dark/light themes
-│   │   ├── ThemeContext.tsx   # React Theme Context
-│   │   └── versionCatalog.ts  # Downloadable catalog & API search helper
-│   └── db/                    # Local storage & SQLite database layer
-│       ├── database.ts        # user_journal.db schema & queries
-│       ├── bibleLoader.ts     # Offline Bible storage & JSON parser
-│       ├── backupManager.ts   # JSON backup export & 4-stage SAF restore engine
-│       └── storagePaths.ts    # SelahBible/ sandbox layout + legacy migration
-├── app.json                   # Expo application configuration
-├── package.json               # Dependencies and build scripts
-└── tsconfig.json              # TypeScript configuration
-```
+Use Node 24 and `npm ci`. GitHub Actions builds the two release candidates on the [mobile workflow](.github/workflows/mobile-build.yml). Run it manually from **Actions** for a new commit. The build jobs have read access and never receive signing keys.
 
----
-
-## 🛠️ Local Development Setup
-
-### Prerequisites
-- [Node.js](https://nodejs.org/) (v20+ recommended)
-- [npm](https://www.npmjs.com/) or [bun](https://bun.sh/)
-- [Expo CLI](https://docs.expo.dev/get-started/installation/)
-- [Android Studio](https://developer.android.com/studio) (for native Android builds)
-
-### Getting Started
-
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/rineshdf/selah-bible.git
-   cd selah-bible
-   ```
-
-2. **Install dependencies:**
-   ```bash
-   npm install
-   ```
-
-3. **Start the development server:**
-   ```bash
-   npx expo start -c
-   ```
-   Press `a` to open in Android Emulator or scan the QR code with the Expo Go app.
-
----
-
-## 📦 Building the Standalone Release APK Locally
-
-To build a standalone production APK on your machine:
-
-1. **Generate native Android project files:**
-   ```bash
-   npx expo prebuild --platform android
-   ```
-
-2. **Compile the release APK using Gradle:**
-   - **On Windows (PowerShell):**
-     ```powershell
-     cd android
-     .\gradlew.bat assembleRelease
-     cd ..
-     ```
-   - **On macOS / Linux (Bash):**
-     ```bash
-     cd android
-     ./gradlew assembleRelease
-     cd ..
-     ```
-
-3. **Locate the generated APK:**
-   The compiled APK will be created at:
-   `android/app/build/outputs/apk/release/app-release.apk`
-
----
+- **Android** uses JDK 17, Android SDK CMake 3.31.6 and the checked-in Android project. From `android/`, run `./gradlew :app:assembleRelease` (Windows `.\gradlew.bat :app:assembleRelease`). Sign `app/build/outputs/apk/release/app-release-unsigned.apk` using [Android Build Tools](https://developer.android.com/tools/apksigner) and verify the signing certificate before publishing. Preserve the release key for all future updates. When changing native configuration, sync the Android project and review any generated signing changes.
+- **iOS** uses macOS, Xcode and CocoaPods. Run `npx expo prebuild --platform ios --no-install`, then `pod install` from `ios/`. Open the generated workspace to select your team. The workflow also packages an unsigned Release build for physical devices.
+- For backup compatibility checks with a local `v1.1.1` tag, run `node scripts/check-v1-migration.cjs`. The test uses in-memory databases.
 
 ## 🗂️ On-Device Data Layout (v1.1.1+)
 
@@ -184,25 +126,7 @@ Android public (app-owned media folder):
 
 ---
 
-## 📜 Changelog
-
-### v1.1.1
-- Official app identifiers: Android package / iOS bundle `com.rinesh.selahbible`, iOS file sharing enabled.
-- Centralized `SelahBible/` on-device storage layout with one-time legacy migration (`src/db/storagePaths.ts`).
-- Backups now save to `SelahBible/backups/<date>/` + `Android/media/com.rinesh.selahbible/Backups/<date>/`; the confirmation shows the exact path.
-- Bible Library header polish and first-tap-reliable accordion toggles.
-- Edge-to-edge full-screen modals (reader, picker, progress, shared verse picker) with measured status bar insets — no dead bands.
-- Version switching reliably restores the same verse with locked scroll tracking and triple-pass alignment.
-
-[See all releases →](../../releases)
-
----
-
-## 🤝 Contributing
-
-Contributions, bug reports, and feature suggestions are warmly welcomed! Please read our [CONTRIBUTING.md](CONTRIBUTING.md) guide for details on our code style, TypeScript checks, and pull request workflow — including our recommended editor stack (**VS Code**) and AI coding assistants (**Claude Code**, **OpenCode** with a **9router** model provider) that already honor this repository's `AGENTS.md` project rules.
-
----
+See the [changelog](CHANGELOG.md) for version history and [contributing guide](CONTRIBUTING.md) for development conventions.
 
 ## 📄 License
 
